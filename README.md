@@ -1,118 +1,37 @@
 # agent-prompt-db
 
-**This is `yadgarhq/module-template-db`, a GitHub template repository.** It
-holds the agent-prompt of a **`-db` twin**: the only writer of its store. It has
-boot (probe, migrate, then listen, D69), required knobs, serving TLS, the drain
-on SIGTERM, the certificate rotation watch, and a chart with its MariaDB. It
-holds no domain code, no migration, and serves no RPC. Its twin, the agent-prompt
-of a logic module, is
-[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template). It
-is copied from `yadgarhq/task-db`, with task-db's domain code removed
-(ADR-1617).
+The `-db` twin of `agent-prompt` (ADR-1617, ADR-1635). agent-prompt-db is the
+only writer of the agent-prompt store: the named PATTERN and DISCIPLINE prompts
+at the four levels SYSTEM, ORG, TEAM and USER (ADR-1618, ADR-1675). Only
+`agent-prompt` calls it (ADR-0610, ADR-0613).
 
-Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): D4 (the twin as
-connection concentrator), D5 (one call, one transaction), D7 (capabilities, not
-SQL dialects), D69 (the probe), D70 (how the protos get here).
+Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): stage AP2 of
+`plans/the-agent-prompt-module.md`; D4 (the twin as connection concentrator),
+D5 (one call, one transaction), D7 (capabilities, not SQL dialects), D69 (the
+probe), D70 (how the protos get here).
 
-## Create a module from this template
+## The service
 
-The estate's modules come in twins (D4). A logic module comes from
-[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template), and
-its `-db` comes from
-[`yadgarhq/module-template-db`](https://github.com/yadgarhq/module-template-db)
-(ADR-1617). A logic module with no store (for example `llm`) uses only the
-first template.
+`yadgar.agentprompt.v1.AgentPromptDbService`, vendored from `yadgarhq/proto` at
+the tag in `PROTO_VERSION`. It declares nine RPCs: `CreateAgentPrompt`,
+`GetAgentPrompt`, `ResolveAgentPrompts`, `ListAgentPrompts`,
+`UpdateAgentPrompt`, `DeleteAgentPrompt`, `ListAgentPromptVersions`,
+`GetAgentPromptVersion` and `LookupWrite`.
 
-### 1. Create the repositories
+**At stage AP2 every RPC answers `UNIMPLEMENTED`.** AP3 serves create, get,
+resolve and list. AP4 serves update, delete, the history reads and
+`LookupWrite`.
 
-```bash
-gh repo create yadgarhq/<module>    --public --template yadgarhq/module-template
-gh repo create yadgarhq/<module>-db --public --template yadgarhq/module-template-db
-```
+## The schema
 
-Clone each one into `/tmp`, then install its hooks before the first edit:
+Three tables, one migration each, appended and never edited
+(`src/schema.rs`; `tests/migrations_frozen.rs` holds each digest):
 
-```bash
-git clone git@github.com:yadgarhq/<module>.git /tmp/<module> && cd /tmp/<module>
-pre-commit install --install-hooks
-```
-
-### 2. Rename the agent-prompt token
-
-The word `agent-prompt` is the placeholder for the module name. It occurs in
-five spellings. Set each spelling of the new name, then run the block in the
-repository root. The block applies the replacements in this order, because
-`agent-prompt` is part of every other spelling.
-
-| token           | meaning                                        | example for `agent-prompt` |
-| --------------- | ---------------------------------------------- | -------------------------- |
-| `agentPromptDb` | the chart key of the `-db` twin (camel case)   | `agentPromptDb`            |
-| `AgentPromptDb` | a Rust type or proto service name (Pascal)     | `AgentPromptDb`            |
-| `AGENT_PROMPT`  | an environment variable prefix                 | `AGENT_PROMPT`             |
-| `agent_prompt_` | a Rust identifier, crate path or database name | `agent_prompt_`            |
-| `agent-prompt`  | the module, crate, chart and Service name      | `agent-prompt`             |
-
-```bash
-kebab=agent-prompt snake=agent_prompt upper=AGENT_PROMPT camel=agentPrompt pascal=AgentPrompt
-git ls-files -z | xargs -0 sed -i \
-  -e "s/agentPromptDb/${camel}Db/g" -e "s/AgentPromptDb/${pascal}Db/g" \
-  -e "s/AGENT_PROMPT/${upper}/g" \
-  -e "s/agent_prompt_/${snake}_/g" -e "s/_agent_prompt/_${snake}/g" \
-  -e "s/agent-prompt/${kebab}/g"
-git ls-files | grep -ci agent-prompt   # expect 0 file names
-git grep -ci agent-prompt               # expect no output
-```
-
-Then make the tree green again:
-
-```bash
-cargo fmt
-cargo build          # rewrites the package name in Cargo.lock
-cargo test --all-features   # a -db needs YADGAR_TEST_DSN (see "Local development")
-pre-commit run --all-files || pre-commit run --all-files   # prettier re-aligns tables
-```
-
-### 3. Make it the module's own
-
-- Replace this section and the title of this README with the module's purpose.
-- Set the `description` in `Cargo.toml` and `chart/Chart.yaml`.
-- Add the module's proto. Add its package to `PROTO_PATHS` and run
-  `make proto`, then copy `build.rs` and the `pb` module in `src/lib.rs` from
-  `yadgarhq/task` (or `task-db`). Keep `PROTO_VERSION`: the shared CI installs
-  `protoc` only when it exists, and `yadgar-telemetry` needs `protoc` to build.
-- Add the service. The places are marked `THE MODULE'S SERVICES GO HERE`
-  (`src/boot.rs` in a logic module, `src/main.rs` in a `-db`). In a `-db`,
-  add the first migration in `src/schema.rs`.
-
-### 4. Commit, then protect the repository
-
-An empty repository has no base for a pull request. So the first commit goes
-straight to `main`, signed and through the hooks (never `--no-verify`), before
-the rulesets exist. Every later change goes through a pull request.
-
-After the first push:
-
-- **Settings.** Squash merge only, title `PR_TITLE`, message `PR_BODY`, and
-  delete the branch on merge, as `yadgarhq/task` has them.
-- **Rulesets.** Copy `main` and `release-tags` from `yadgarhq/task` (they are
-  the same in every module repository, ADR-0996). `main` requires the check
-  `ci / passed`, which is the name of the `ci` job in `.github/workflows/ci.yaml`.
-- **Topics.** `yadgar-class-service` sets the hook class and opts the
-  repository in to releases: the next merge to `main` cuts `v0.1.0` and
-  publishes the image and chart. Set it when the module is ready to release.
-  `yadgar-deployable` wires the module into the estate; set it with the chart
-  and argocd wiring.
-- **Wiring.** Pin the chart in the parent chart `yadgarhq/chart`, add the
-  module to `yadgarhq/argocd`, and classify the new chart knobs (ADR-0705).
-- **Confirmation.** A new module needs the ADR-0574 confirmation first.
-
-### Keeping this template current
-
-The template repositories carry no class topic, so they never release. A
-consequence is that the actions fan-out and the sweep do not move their
-`yadgarhq/actions` hook rev; a person moves it in a pull request. ADR-1617's
-revisit trigger is a module that fails CI on creation because the template
-drifted.
+| table                  | holds                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `agent_prompt`         | one row per prompt; a name is unique within `(kind, level, owner_key)` while live |
+| `agent_prompt_version` | one row per version of a prompt, keyed `(prompt_id, version)`                     |
+| `agent_prompt_write`   | the idempotency claims, in the column contract of `yadgar-store`'s `idem` unit    |
 
 ## Boot order is a decision, not wiring
 
