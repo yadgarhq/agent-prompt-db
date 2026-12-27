@@ -108,9 +108,14 @@ impl Held {
     /// create that commits the same name later makes this `INSERT` fail with
     /// 1062, as it should, but the plain `SELECT` that must then name the
     /// winner reads the old snapshot and finds no row. Measured on MariaDB
-    /// 11.8 in the AP3 review (#802): with a plain `BEGIN`, both tests in
-    /// `tests/concurrency.rs` fail on that empty read. READ COMMITTED gives
-    /// 1062 and a visible winner, and takes no gap locks. Error 1020 is not
+    /// 11.8 in the AP3 review (#802), when that empty read answered `ABORTED`.
+    /// From AP4 it ends the attempt in `Fail::Rerun`, and a fresh attempt
+    /// names the winner, so the answer alone no longer tells the levels apart.
+    /// `tests/concurrency.rs`
+    /// `a_create_behind_an_uncommitted_row_names_it_once_committed` counts the
+    /// attempts: 1 at READ COMMITTED, 2 with a plain `BEGIN` (measured on
+    /// 11.8.9). READ COMMITTED gives 1062 and a visible winner, and takes no
+    /// gap locks. Error 1020 is not
     /// this path: it is the claim unit's case (a locking read or a claim
     /// `INSERT` after an earlier read under snapshot isolation), and
     /// `yadgar-store` names READ COMMITTED as the alternative to claiming

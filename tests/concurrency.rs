@@ -30,10 +30,29 @@ async fn two_racing_creates_one_succeeds_one_already_exists() {
 
 /// The interleaving the race above may or may not hit, forced: another
 /// connection holds an uncommitted row of the name while the create runs,
-/// then commits. The create waits on the unique key and then names that row.
+/// then commits. The create waits on the unique key and then names that row,
+/// in ONE attempt. A MyISAM counter (not rolled back) behind a trigger on the
+/// claim table counts the attempts: the claim is each attempt's first
+/// statement.
+///
+/// The count is what makes this test discriminate READ COMMITTED (ADR-1852).
+/// Under REPEATABLE READ the naming `SELECT` reads the old snapshot and finds
+/// no row, so the attempt ends in `Fail::Rerun`, and the second attempt names
+/// the winner: the same answer, from 2 attempts. Measured on MariaDB 11.8.9.
 #[tokio::test]
 async fn a_create_behind_an_uncommitted_row_names_it_once_committed() {
     let w = World::fresh("agent_prompt_db_concurrency_forced").await;
+    for ddl in [
+        "CREATE TABLE attempts (n INT NOT NULL) ENGINE=MyISAM",
+        "INSERT INTO attempts (n) VALUES (0)",
+        "CREATE TRIGGER count_attempts BEFORE INSERT ON agent_prompt_write FOR EACH ROW \
+         UPDATE attempts SET n = n + 1",
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&w.pool)
+            .await
+            .expect("fixture");
+    }
     let mut other = sqlx::MySqlConnection::connect(&format!(
         "{}/agent_prompt_db_concurrency_forced",
         base_dsn()
@@ -64,6 +83,11 @@ async fn a_create_behind_an_uncommitted_row_names_it_once_committed() {
     assert_eq!(err.code(), Code::AlreadyExists, "{err:?}");
     assert!(err.message().contains(id), "{}", err.message());
     assert_eq!(w.prompt_rows().await, 1);
+    let n: i32 = sqlx::query_scalar("SELECT n FROM attempts")
+        .fetch_one(&w.pool)
+        .await
+        .expect("count");
+    assert_eq!(n, 1, "the create named the winner in its first attempt");
 }
 
 /// A second connection to the test database `name`.
@@ -149,7 +173,8 @@ async fn an_update_behind_an_uncommitted_bump_is_refused_once_committed() {
 /// A real lock-cycle deadlock (MariaDB error 1213) on the first attempt: the
 /// update runs again and succeeds (ADR-1616). The other transaction is made
 /// heavier, so the engine picks the update as the victim; its own statement
-/// then succeeds, which proves the update was the one rolled back.
+/// then succeeds, which proves the update was the one rolled back. The
+/// engine's `Innodb_deadlocks` count proves a cycle happened at all.
 #[tokio::test]
 async fn a_real_deadlock_is_retried_and_the_update_succeeds() {
     let name = "agent_prompt_db_concurrency_deadlock";
@@ -163,6 +188,7 @@ async fn a_real_deadlock_is_retried_and_the_update_succeeds() {
         .await
         .expect("ballast table");
 
+    let before = deadlocks(&w).await;
     let mut other = connect(name).await;
     let mut tx = other.begin().await.expect("begin");
     sqlx::query("INSERT INTO ballast (n) SELECT seq FROM seq_1_to_500")
@@ -194,6 +220,7 @@ async fn a_real_deadlock_is_retried_and_the_update_succeeds() {
     let (answer, closed) = tokio::join!(update, cycle);
     closed.expect("the heavier transaction survives the cycle");
     let meta = answer.expect("the retried update succeeds");
+    assert!(deadlocks(&w).await > before, "the engine detected a cycle");
     assert_eq!(meta.version, 2);
     assert_eq!(
         w.version_rows(&made.id).await,
@@ -237,4 +264,15 @@ async fn a_deadlock_on_every_attempt_is_unavailable_after_4_attempts() {
         .expect("count");
     assert_eq!(n, 4, "one attempt and 3 retries");
     assert_eq!(w.row(&made.id).await.0, 1);
+}
+
+/// The engine's count of detected deadlocks.
+async fn deadlocks(w: &World) -> u64 {
+    use sqlx::Row as _;
+    let row = sqlx::query("SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'")
+        .fetch_one(&w.pool)
+        .await
+        .expect("status");
+    let value: String = row.try_get(1).expect("value");
+    value.parse().expect("a count")
 }
