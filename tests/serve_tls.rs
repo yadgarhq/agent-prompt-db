@@ -404,7 +404,7 @@ async fn request(mut channel: Channel) -> Result<u16, String> {
         .version(http::Version::HTTP_2)
         .method("POST")
         .uri(format!(
-            "https://{SERVED_NAME}/yadgar.agent-prompt.v1.AgentPromptDbService/Probe"
+            "https://{SERVED_NAME}/yadgar.agentprompt.v1.AgentPromptDbService/Probe"
         ))
         .header("content-type", "application/grpc")
         .body(tonic::body::Body::empty())
