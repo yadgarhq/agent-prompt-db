@@ -18,9 +18,8 @@ the tag in `PROTO_VERSION`. It declares nine RPCs: `CreateAgentPrompt`,
 `UpdateAgentPrompt`, `DeleteAgentPrompt`, `ListAgentPromptVersions`,
 `GetAgentPromptVersion` and `LookupWrite`.
 
-**At stage AP2 every RPC answers `UNIMPLEMENTED`.** AP3 serves create, get,
-resolve and list. AP4 serves update, delete, the history reads and
-`LookupWrite`.
+**Stage AP3 serves create, get, resolve and list.** Update, delete, the
+history reads and `LookupWrite` answer `UNIMPLEMENTED` until AP4.
 
 ## The schema
 

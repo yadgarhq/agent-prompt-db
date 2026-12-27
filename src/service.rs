@@ -1,15 +1,21 @@
 //! `AgentPromptDbService`: the RPC surface and its instrumentation.
 //!
-//! STAGE AP2: EVERY RPC ANSWERS `UNIMPLEMENTED` (`plans/the-agent-prompt-module.md`).
-//! Each handler still starts a `Call` (D67), so the stub is observed like the
-//! RPC that replaces it: AP3 serves create, get, resolve and list; AP4 serves
-//! update, delete, the two history reads and `LookupWrite`.
+//! STAGE AP3 (`plans/the-agent-prompt-module.md`) serves create, get, resolve
+//! and list. Update, delete, the two history reads and `LookupWrite` answer
+//! `UNIMPLEMENTED` until AP4. Every handler starts a `Call` (D67), so a stub is
+//! observed like the RPC that replaces it.
 //!
-//! NO CALLER GATE YET. The AP2 criteria name none: `networkPolicy.clients`
-//! (`[agent-prompt]`) is this stage's only admission rule.
+//! Every served handler reads the caller's deadline (`Deadline::of`) BEFORE it
+//! consumes the request: the deadline bounds the pool acquire (ADR-1019).
+//!
+//! NO CALLER GATE, IN ANY AP STAGE (#802, AP2 review 2026-12-27).
+//! `networkPolicy.clients` (`[agent-prompt]`) is this store's only admission
+//! rule; the seeder's certificate-plus-principal check sits at the logic tier
+//! (seeds SD-AP3).
 
 use sqlx::MySqlPool;
 use tonic::{Request, Response, Status};
+use yadgar_dial::Deadline;
 use yadgar_telemetry::estimator::Class;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
@@ -52,17 +58,22 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     }
 }
 
-/// What a handler records on success. No stub succeeds; the RPCs that replace
-/// them keep this shape.
-fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
+/// What a handler records on success: the response and how many rows it
+/// carries.
+fn envelope<T: prost::Message + std::fmt::Debug>(response: &T, rows: u32) -> Outcome {
     Outcome {
         status: "OK",
         payload: format!("{response:?}"),
         encoded_bytes: Some(prost::Message::encoded_len(response) as u64),
         class: Class::Envelope,
-        rows: 1,
+        rows,
         ..Default::default()
     }
+}
+
+/// [`envelope`] for a one-row answer.
+fn one<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
+    envelope(response, 1)
 }
 
 /// The stub's answer: `UNIMPLEMENTED`, naming the RPC and the stage that
@@ -79,6 +90,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<CreateAgentPromptRequest>,
     ) -> Result<Response<CreateAgentPromptResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -87,8 +99,8 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("CreateAgentPrompt", "AP3") },
-            envelope,
+            async move { self.create(req, deadline).await },
+            one,
             status_name,
         )
         .await
@@ -99,11 +111,12 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<GetAgentPromptRequest>,
     ) -> Result<Response<GetAgentPromptResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "GetAgentPrompt", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("GetAgentPrompt", "AP3") },
-            envelope,
+            async move { self.get(req, deadline).await },
+            one,
             status_name,
         )
         .await
@@ -114,6 +127,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<ResolveAgentPromptsRequest>,
     ) -> Result<Response<ResolveAgentPromptsResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -122,8 +136,8 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("ResolveAgentPrompts", "AP3") },
-            envelope,
+            async move { self.resolve(req, deadline).await },
+            |r| envelope(r, r.resolutions.len() as u32),
             status_name,
         )
         .await
@@ -134,6 +148,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<ListAgentPromptsRequest>,
     ) -> Result<Response<ListAgentPromptsResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -142,8 +157,8 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("ListAgentPrompts", "AP3") },
-            envelope,
+            async move { self.list(req, deadline).await },
+            |r| envelope(r, r.prompts.len() as u32),
             status_name,
         )
         .await
@@ -163,7 +178,7 @@ impl AgentPromptDbService for AgentPromptDb {
         );
         call.run(
             async move { not_yet("UpdateAgentPrompt", "AP4") },
-            envelope,
+            one,
             status_name,
         )
         .await
@@ -183,7 +198,7 @@ impl AgentPromptDbService for AgentPromptDb {
         );
         call.run(
             async move { not_yet("DeleteAgentPrompt", "AP4") },
-            envelope,
+            one,
             status_name,
         )
         .await
@@ -203,7 +218,7 @@ impl AgentPromptDbService for AgentPromptDb {
         );
         call.run(
             async move { not_yet("ListAgentPromptVersions", "AP4") },
-            envelope,
+            one,
             status_name,
         )
         .await
@@ -223,7 +238,7 @@ impl AgentPromptDbService for AgentPromptDb {
         );
         call.run(
             async move { not_yet("GetAgentPromptVersion", "AP4") },
-            envelope,
+            one,
             status_name,
         )
         .await
@@ -238,7 +253,7 @@ impl AgentPromptDbService for AgentPromptDb {
         let call = Call::start(SERVICE, "LookupWrite", Kind::Read, tel_scope(&req.scope));
         call.run(
             async move { not_yet("LookupWrite", "AP4") },
-            envelope,
+            one,
             status_name,
         )
         .await

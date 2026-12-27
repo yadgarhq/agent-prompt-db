@@ -1,5 +1,6 @@
-//! Every RPC of `AgentPromptDbService` answers `UNIMPLEMENTED` (stage AP2,
-//! criterion 7). AP3 and AP4 replace the stubs one by one.
+//! The five RPCs AP4 serves still answer `UNIMPLEMENTED` (stage AP2,
+//! criterion 7). AP3 replaced the stubs of create, get, resolve and list; the
+//! suites `tests/create.rs` to `tests/list.rs` cover those four.
 //!
 //! The server under test is the generated `AgentPromptDbServiceServer` around
 //! `AgentPromptDb`, the same pair `main` serves, on a real socket. The client
@@ -59,45 +60,9 @@ where
 }
 
 #[tokio::test]
-async fn all_nine_rpcs_answer_unimplemented() {
+async fn the_five_ap4_rpcs_answer_unimplemented() {
     let ch = serve().await;
     let answers = [
-        (
-            "CreateAgentPrompt",
-            call::<_, CreateAgentPromptResponse>(
-                &ch,
-                "CreateAgentPrompt",
-                CreateAgentPromptRequest::default(),
-            )
-            .await,
-        ),
-        (
-            "GetAgentPrompt",
-            call::<_, GetAgentPromptResponse>(
-                &ch,
-                "GetAgentPrompt",
-                GetAgentPromptRequest::default(),
-            )
-            .await,
-        ),
-        (
-            "ResolveAgentPrompts",
-            call::<_, ResolveAgentPromptsResponse>(
-                &ch,
-                "ResolveAgentPrompts",
-                ResolveAgentPromptsRequest::default(),
-            )
-            .await,
-        ),
-        (
-            "ListAgentPrompts",
-            call::<_, ListAgentPromptsResponse>(
-                &ch,
-                "ListAgentPrompts",
-                ListAgentPromptsRequest::default(),
-            )
-            .await,
-        ),
         (
             "UpdateAgentPrompt",
             call::<_, UpdateAgentPromptResponse>(
@@ -142,15 +107,14 @@ async fn all_nine_rpcs_answer_unimplemented() {
     for (method, (code, message)) in answers {
         assert_eq!(code, Code::Unimplemented, "{method}: {message}");
         assert!(
-            message.contains(method) && message.contains("AP"),
+            message.contains(method) && message.contains("AP4"),
             "{method}: the refusal names the method and the stage that serves it: {message}"
         );
     }
 }
 
 /// A method the proto does not declare is refused by the generated router,
-/// also as `UNIMPLEMENTED`: the stubs above are the nine declared ones, and
-/// the router knows no other.
+/// also as `UNIMPLEMENTED`: the router knows only the nine declared ones.
 #[tokio::test]
 async fn an_undeclared_method_is_unimplemented_too() {
     let ch = serve().await;
