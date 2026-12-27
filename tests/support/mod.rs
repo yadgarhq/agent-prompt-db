@@ -109,6 +109,37 @@ impl World {
     }
 }
 
+impl World {
+    /// [`World::fresh`], then a ONE-connection pool with the given acquire
+    /// ceiling, so a test can hold every connection (`tests/deadline.rs`).
+    pub async fn exhaustible(name: &str, acquire_timeout: std::time::Duration) -> Self {
+        let migrated = Self::fresh(name).await;
+        migrated.pool.close().await;
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(acquire_timeout)
+            .connect(&format!("{}/{name}", base()))
+            .await
+            .expect("pool");
+        Self {
+            db: AgentPromptDb::new(pool.clone()),
+            pool,
+            applied: migrated.applied,
+        }
+    }
+}
+
+/// The DSN without a database, for a test that opens a second pool.
+pub fn base_dsn() -> String {
+    base()
+}
+
+// The AP3 fixtures: scopes, keys, creates through the RPC and seeded rows
+// written by SQL, as the seeder writes them.
+mod prompts;
+#[allow(unused_imports)]
+pub use prompts::*;
+
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
 pub fn lock() -> yadgar_store::migrate::LockOptions {

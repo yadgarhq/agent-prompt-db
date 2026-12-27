@@ -6,15 +6,24 @@
 //! connection of its own.
 //!
 //! Stage AP2 of `plans/the-agent-prompt-module.md` built boot, TLS and the
-//! schema. Every RPC answers `UNIMPLEMENTED`: AP3 serves create, get, resolve
-//! and list; AP4 serves update, delete, the history reads and `LookupWrite`.
+//! schema. AP3 serves create, get, resolve and list. Update, delete, the
+//! history reads and `LookupWrite` answer `UNIMPLEMENTED` until AP4.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod bounds;
+pub mod reach;
+pub mod read;
+pub mod resolve;
 pub mod rotate;
+pub mod rows;
 pub mod schema;
 pub mod service;
+pub mod setting;
+pub mod status;
+pub mod txn;
+pub mod write;
 
 /// Generated from the vendored contract (D16, D70).
 ///

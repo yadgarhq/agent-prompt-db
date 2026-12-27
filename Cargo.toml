@@ -104,16 +104,24 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+# THE CALLER'S DEADLINE (ADR-1019). `yadgar_dial::Deadline` reads the incoming
+# `grpc-timeout`, and `txn::acquire` waits for a connection no longer than the
+# caller can still use it (tag-db's `src/txn.rs` is the pattern). A dev
+# dependency until AP3's first real handler; `tests/chart_request_deadline.rs`
+# still reads `min_request_timeout()` from it.
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
+# A prompt's id is `yadgar:agent-prompt:<uuidv7>` (D42).
+uuid = { version = "1", features = ["v7"] }
+# `content_sha256`, computed here on every write (the plan, "Fields"). Already
+# in the lock file through yadgar-store and yadgar-lifecycle.
+sha2 = "0.11"
+# `composes` is a JSON column. Already in the lock file through sqlx's `json`.
+serde_json = "1"
+
 [build-dependencies]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-# `tests/chart_request_deadline.rs` reads `min_request_timeout()`, the lowest
-# request timeout a caller can set. A DEV dependency while every RPC answers
-# UNIMPLEMENTED (stage AP2). AP3's first real handler makes it a normal one:
-# `yadgar_dial::Deadline` bounds the pool wait by the caller's `grpc-timeout`
-# (ADR-1019; yadgarhq/tag-db's `src/txn.rs` is the pattern).
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # `tests/serve_tls.rs` proves the serving transport with REAL handshakes, so it
 # needs a gRPC CLIENT to handshake with — which the shipped binary has no use
