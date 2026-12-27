@@ -1,13 +1,14 @@
-//! The five RPCs AP4 serves still answer `UNIMPLEMENTED` (stage AP2,
-//! criterion 7). AP3 replaced the stubs of create, get, resolve and list; the
-//! suites `tests/create.rs` to `tests/list.rs` cover those four.
+//! Every declared RPC is served from AP4 on: no stub is left. The five RPCs
+//! AP4 serves refuse a request with no scope as `INVALID_ARGUMENT`, before any
+//! read, where AP2 and AP3 answered `UNIMPLEMENTED`. The suites
+//! `tests/create.rs` to `tests/lookup.rs` cover what each one does.
 //!
 //! The server under test is the generated `AgentPromptDbServiceServer` around
 //! `AgentPromptDb`, the same pair `main` serves, on a real socket. The client
 //! names each method by its full gRPC path, so the test also holds the paths
 //! to the vendored proto (`yadgar.agentprompt.v1`, PROTO_VERSION).
 //!
-//! The pool is lazy and never connects: no stub reads the store.
+//! The pool is lazy and never connects: every refusal here comes first.
 
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::codegen::http::uri::PathAndQuery;
@@ -20,7 +21,7 @@ use yadgar_agent_prompt_db::service::AgentPromptDb;
 
 const PACKAGE_SERVICE: &str = "/yadgar.agentprompt.v1.AgentPromptDbService";
 
-/// Serve the stubs on a fresh loopback port and return a channel to them.
+/// Serve the service on a fresh loopback port and return a channel to them.
 async fn serve() -> Channel {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -60,7 +61,7 @@ where
 }
 
 #[tokio::test]
-async fn the_five_ap4_rpcs_answer_unimplemented() {
+async fn the_five_ap4_rpcs_are_served_and_refuse_a_request_with_no_scope() {
     let ch = serve().await;
     let answers = [
         (
@@ -105,10 +106,10 @@ async fn the_five_ap4_rpcs_answer_unimplemented() {
         ),
     ];
     for (method, (code, message)) in answers {
-        assert_eq!(code, Code::Unimplemented, "{method}: {message}");
+        assert_eq!(code, Code::InvalidArgument, "{method}: {message}");
         assert!(
-            message.contains(method) && message.contains("AP4"),
-            "{method}: the refusal names the method and the stage that serves it: {message}"
+            message.contains("scope"),
+            "{method}: the refusal names the missing scope: {message}"
         );
     }
 }

@@ -34,7 +34,7 @@ pub fn internal(e: sqlx::Error) -> Status {
     Status::internal(STORAGE_ERROR)
 }
 
-fn contended(e: &sqlx::Error) -> Status {
+fn contended(e: &dyn std::fmt::Display) -> Status {
     tracing::warn!(error = %e, "agent-prompt-db lock contention; the caller may retry");
     Status::unavailable("the store is under lock contention — retry")
 }
@@ -46,6 +46,10 @@ pub enum Fail {
     Deadlock(sqlx::Error),
     /// The call's answer.
     Answer(Status),
+    /// The attempt saw a state that a fresh transaction resolves, with no
+    /// engine error: a create's 1062 whose holder was deleted before the read
+    /// that names it (`crate::write`). It runs again under the same budget.
+    Rerun(&'static str),
 }
 
 impl From<sqlx::Error> for Fail {
@@ -95,10 +99,11 @@ impl Retry {
         self.retries
     }
 
-    /// The attempt just failed with the deadlock `e`. `Ok` means run the
-    /// transaction again. `Err` is the call's answer, `UNAVAILABLE`: the budget
-    /// is spent, or the caller has no time left for another attempt.
-    pub fn again(&mut self, e: &sqlx::Error) -> Result<(), Status> {
+    /// The attempt just failed with `e`: a deadlock, or a [`Fail::Rerun`].
+    /// `Ok` means run the transaction again. `Err` is the call's answer,
+    /// `UNAVAILABLE`: the budget is spent, or the caller has no time left for
+    /// another attempt.
+    pub fn again(&mut self, e: &dyn std::fmt::Display) -> Result<(), Status> {
         let short = self
             .deadline
             .remaining()
@@ -112,6 +117,16 @@ impl Retry {
             "agent-prompt-db transaction deadlocked; running it again"
         );
         Ok(())
+    }
+
+    /// One [`Fail`] of an attempt: `Ok` runs the transaction again, `Err` is
+    /// the call's answer.
+    pub fn after(&mut self, fail: Fail) -> Result<(), Status> {
+        match fail {
+            Fail::Answer(status) => Err(status),
+            Fail::Deadlock(e) => self.again(&e),
+            Fail::Rerun(why) => self.again(&why),
+        }
     }
 }
 
@@ -143,6 +158,26 @@ mod tests {
         let err = retry.again(&stand_in()).expect_err("no time left");
         assert_eq!(err.code(), tonic::Code::Unavailable);
         assert_eq!(retry.taken(), 0);
+    }
+
+    #[test]
+    fn a_rerun_shares_the_deadlock_budget() {
+        let mut retry = Retry::new(Deadline::none());
+        retry
+            .after(Fail::Rerun("released"))
+            .expect("a retry is left");
+        retry
+            .after(Fail::Deadlock(stand_in()))
+            .expect("a retry is left");
+        retry
+            .after(Fail::Rerun("released"))
+            .expect("a retry is left");
+        let err = retry.after(Fail::Rerun("released")).expect_err("spent");
+        assert_eq!(err.code(), tonic::Code::Unavailable);
+        let answer = retry
+            .after(Fail::Answer(Status::not_found("x")))
+            .expect_err("an answer is returned");
+        assert_eq!(answer.code(), tonic::Code::NotFound);
     }
 
     #[test]

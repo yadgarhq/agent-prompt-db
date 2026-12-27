@@ -6,13 +6,15 @@
 //! connection of its own.
 //!
 //! Stage AP2 of `plans/the-agent-prompt-module.md` built boot, TLS and the
-//! schema. AP3 serves create, get, resolve and list. Update, delete, the
-//! history reads and `LookupWrite` answer `UNIMPLEMENTED` until AP4.
+//! schema. AP3 serves create, get, resolve and list. AP4 serves update,
+//! delete, the two history reads and `LookupWrite`.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod bounds;
+pub mod history;
+pub mod lookup;
 pub mod reach;
 pub mod read;
 pub mod resolve;
