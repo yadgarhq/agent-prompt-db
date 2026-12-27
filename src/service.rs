@@ -1,9 +1,9 @@
 //! `AgentPromptDbService`: the RPC surface and its instrumentation.
 //!
 //! STAGE AP3 (`plans/the-agent-prompt-module.md`) serves create, get, resolve
-//! and list. Update, delete, the two history reads and `LookupWrite` answer
-//! `UNIMPLEMENTED` until AP4. Every handler starts a `Call` (D67), so a stub is
-//! observed like the RPC that replaces it.
+//! and list. AP4 serves update, delete, the two history reads and
+//! `LookupWrite`, so every declared RPC is served. Every handler starts a
+//! `Call` (D67).
 //!
 //! Every served handler reads the caller's deadline (`Deadline::of`) BEFORE it
 //! consumes the request: the deadline bounds the pool acquire (ADR-1019).
@@ -74,14 +74,6 @@ fn envelope<T: prost::Message + std::fmt::Debug>(response: &T, rows: u32) -> Out
 /// [`envelope`] for a one-row answer.
 fn one<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
     envelope(response, 1)
-}
-
-/// The stub's answer: `UNIMPLEMENTED`, naming the RPC and the stage that
-/// serves it.
-pub fn not_yet<T>(rpc: &str, stage: &str) -> Result<T, Status> {
-    Err(Status::unimplemented(format!(
-        "{rpc} is not served yet: agent-prompt-db serves it from stage {stage}"
-    )))
 }
 
 #[tonic::async_trait]
@@ -169,6 +161,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<UpdateAgentPromptRequest>,
     ) -> Result<Response<UpdateAgentPromptResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -177,7 +170,7 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("UpdateAgentPrompt", "AP4") },
+            async move { self.update(req, deadline).await },
             one,
             status_name,
         )
@@ -189,6 +182,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<DeleteAgentPromptRequest>,
     ) -> Result<Response<DeleteAgentPromptResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -197,7 +191,7 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("DeleteAgentPrompt", "AP4") },
+            async move { self.delete(req, deadline).await },
             one,
             status_name,
         )
@@ -209,6 +203,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<ListAgentPromptVersionsRequest>,
     ) -> Result<Response<ListAgentPromptVersionsResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -217,8 +212,8 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("ListAgentPromptVersions", "AP4") },
-            one,
+            async move { self.list_versions(req, deadline).await },
+            |r| envelope(r, r.versions.len() as u32),
             status_name,
         )
         .await
@@ -229,6 +224,7 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<GetAgentPromptVersionRequest>,
     ) -> Result<Response<GetAgentPromptVersionResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -237,7 +233,7 @@ impl AgentPromptDbService for AgentPromptDb {
             tel_scope(&req.scope),
         );
         call.run(
-            async move { not_yet("GetAgentPromptVersion", "AP4") },
+            async move { self.get_version(req, deadline).await },
             one,
             status_name,
         )
@@ -249,10 +245,11 @@ impl AgentPromptDbService for AgentPromptDb {
         &self,
         request: Request<LookupWriteRequest>,
     ) -> Result<Response<LookupWriteResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "LookupWrite", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("LookupWrite", "AP4") },
+            async move { self.lookup(req, deadline).await },
             one,
             status_name,
         )

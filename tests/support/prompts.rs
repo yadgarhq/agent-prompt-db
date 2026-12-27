@@ -236,3 +236,118 @@ pub fn winner_id(r: &Resolution) -> String {
         other => panic!("{} has no winner: {other:?}", r.name),
     }
 }
+
+/// A mask over `paths`.
+pub fn mask(paths: &[&str]) -> Option<prost_types::FieldMask> {
+    Some(prost_types::FieldMask {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+    })
+}
+
+/// An update of `content` alone, under `S1`, with a fresh key.
+pub fn update_req(id: &str, expect_version: u64, content: &str) -> UpdateAgentPromptRequest {
+    UpdateAgentPromptRequest {
+        idempotency: fresh_key(),
+        scope: s1(),
+        id: id.into(),
+        expect_version,
+        mask: mask(&["content"]),
+        content: content.into(),
+        ..Default::default()
+    }
+}
+
+/// A delete under `S1`, with a fresh key.
+pub fn delete_req(id: &str, expect_version: u64) -> DeleteAgentPromptRequest {
+    DeleteAgentPromptRequest {
+        idempotency: fresh_key(),
+        scope: s1(),
+        id: id.into(),
+        expect_version,
+        caller_fingerprint: vec![],
+    }
+}
+
+impl World {
+    /// `UpdateAgentPrompt` through the service.
+    pub async fn update(&self, req: UpdateAgentPromptRequest) -> Result<Meta, Status> {
+        self.db
+            .update_agent_prompt(Request::new(req))
+            .await
+            .map(|r| r.into_inner().meta.expect("an update answers a meta"))
+    }
+
+    /// `DeleteAgentPrompt` through the service.
+    pub async fn delete(&self, req: DeleteAgentPromptRequest) -> Result<(), Status> {
+        self.db
+            .delete_agent_prompt(Request::new(req))
+            .await
+            .map(|_| ())
+    }
+
+    /// `ListAgentPromptVersions` through the service.
+    pub async fn versions(
+        &self,
+        req: ListAgentPromptVersionsRequest,
+    ) -> Result<ListAgentPromptVersionsResponse, Status> {
+        self.db
+            .list_agent_prompt_versions(Request::new(req))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// `GetAgentPromptVersion` through the service, under `S1`.
+    pub async fn version(&self, id: &str, version: u64) -> Result<AgentPrompt, Status> {
+        self.db
+            .get_agent_prompt_version(Request::new(GetAgentPromptVersionRequest {
+                scope: s1(),
+                id: id.into(),
+                version,
+            }))
+            .await
+            .map(|r| {
+                r.into_inner()
+                    .prompt
+                    .expect("a version read answers a prompt")
+            })
+    }
+
+    /// `LookupWrite` through the service.
+    pub async fn lookup(&self, req: LookupWriteRequest) -> Result<LookupWriteResponse, Status> {
+        self.db
+            .lookup_write(Request::new(req))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// `(version, content)` of every `agent_prompt_version` row of `id`,
+    /// oldest first.
+    pub async fn version_rows(&self, id: &str) -> Vec<(u64, String)> {
+        sqlx::query_as(
+            "SELECT version, content FROM agent_prompt_version WHERE prompt_id = ? \
+             ORDER BY version",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .expect("version rows")
+    }
+
+    /// `(version, content, content_sha256, deleted)` of the row `id`.
+    pub async fn row(&self, id: &str) -> (u64, String, Vec<u8>, bool) {
+        let r = sqlx::query(
+            "SELECT version, content, content_sha256, deleted_at IS NOT NULL AS gone \
+             FROM agent_prompt WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("row");
+        (
+            r.get("version"),
+            r.get("content"),
+            r.get("content_sha256"),
+            r.get::<i64, _>("gone") != 0,
+        )
+    }
+}

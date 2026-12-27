@@ -130,7 +130,7 @@ impl AgentPromptDb {
 }
 
 /// 0 is the default of 50; anything over 500 is 500; below 0 is refused.
-fn page_size(asked: i32) -> Result<usize, Status> {
+pub(crate) fn page_size(asked: i32) -> Result<usize, Status> {
     match asked {
         n if n < 0 => Err(Status::invalid_argument(format!(
             "page_size {n} is negative"

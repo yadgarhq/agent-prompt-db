@@ -100,15 +100,28 @@ impl Held {
 
     /// `BEGIN` at READ COMMITTED: the isolation of `CreateAgentPrompt`.
     ///
-    /// **WHY NOT THE ENGINE'S REPEATABLE READ, WHICH THE PLAN NAMES.** A
-    /// create reads before it inserts: the claim, then the governed-name
-    /// `SELECT` (AO2), then the `INSERT`. MariaDB 11.8 runs with
-    /// `innodb_snapshot_isolation=ON`, so under REPEATABLE READ a racing create
-    /// that commits the same name after this transaction's first read fails
-    /// the `INSERT` with error 1020, not 1062, and the plain `SELECT` that
-    /// names the winner cannot see the winner's row. READ COMMITTED gives 1062
-    /// and a visible row, and takes no gap locks. `yadgar-store`'s claim unit
-    /// states it as the alternative to claiming first (ADR-1620).
+    /// **WHY NOT THE ENGINE'S REPEATABLE READ, WHICH THE PLAN NAMES
+    /// (ADR-1852: a path that cannot lock first runs at READ COMMITTED).** A
+    /// create must read before its lock: the claim, then the plain
+    /// governed-name `SELECT` (AO2), then the `INSERT`, which is its only row
+    /// lock. Under REPEATABLE READ that `SELECT` opens the read view. A racing
+    /// create that commits the same name later makes this `INSERT` fail with
+    /// 1062, as it should, but the plain `SELECT` that must then name the
+    /// winner reads the old snapshot and finds no row. Measured on MariaDB
+    /// 11.8 in the AP3 review (#802), when that empty read answered `ABORTED`.
+    /// From AP4 it ends the attempt in `Fail::Rerun`, and a fresh attempt
+    /// names the winner, so the answer alone no longer tells the levels apart.
+    /// `tests/concurrency.rs`
+    /// `a_create_behind_an_uncommitted_row_names_it_once_committed` counts the
+    /// attempts: 1 at READ COMMITTED, 2 with a plain `BEGIN` (measured on
+    /// 11.8.9). READ COMMITTED gives 1062 and a visible winner, and takes no
+    /// gap locks. Error 1020 is not
+    /// this path: it is the claim unit's case (a locking read or a claim
+    /// `INSERT` after an earlier read under snapshot isolation), and
+    /// `yadgar-store` names READ COMMITTED as the alternative to claiming
+    /// first (ADR-1620).
+    ///
+    /// Update and delete lock first, so they keep [`Held::begin`].
     ///
     /// `SET TRANSACTION` binds the next transaction only. If a drop leaves it
     /// pending, the next transaction on the connection is still one of this

@@ -1,4 +1,5 @@
-//! `CreateAgentPrompt` (AP3): a USER row only.
+//! `CreateAgentPrompt` (AP3): a USER row only. `UpdateAgentPrompt` and
+//! `DeleteAgentPrompt` (AP4) are in [`edit`].
 //!
 //! The row: `level` USER (4, #1041 AO5 (c)), `owner_key` = `owner_user_id` =
 //! `created_by` = `updated_by` = `Scope.user_id`, visibility PRIVATE, `team_id`
@@ -23,6 +24,13 @@
 //! claim and the key stays fresh. On error 1213 the whole transaction runs
 //! again up to 3 times, then `UNAVAILABLE`; 1205 is `UNAVAILABLE` at once
 //! (ADR-1616). See `crate::txn` for why READ COMMITTED.
+//!
+//! **A HOLDER DELETED AFTER THE 1062 (AP4, #803).** Once `DeleteAgentPrompt`
+//! is served, the row that refused the `INSERT` can be deleted before step 3's
+//! `SELECT` reads it. The name is then free. AP3 answered `ABORTED`, which the
+//! plan's failure table does not list. AP4 runs the whole transaction again
+//! instead ([`Fail::Rerun`]), under the deadlock budget: the next attempt
+//! creates the row, or names a new holder. A spent budget is `UNAVAILABLE`.
 
 use prost::Message as _;
 use sha2::{Digest, Sha256};
@@ -40,11 +48,18 @@ use crate::service::AgentPromptDb;
 use crate::status::{internal, Fail, Retry, STORAGE_ERROR};
 use crate::txn::{self, Held};
 
+// Update and delete: the CAS writes (AP4).
+pub mod edit;
+
 /// The claim table migration 3 creates.
 pub const CLAIM_TABLE: &str = "agent_prompt_write";
 /// The rpc a create's claim records (D9: a key used for another RPC is
 /// refused).
 pub const CREATE_AGENT_PROMPT: &str = "CreateAgentPrompt";
+/// The rpc an update's claim records.
+pub const UPDATE_AGENT_PROMPT: &str = "UpdateAgentPrompt";
+/// The rpc a delete's claim records.
+pub const DELETE_AGENT_PROMPT: &str = "DeleteAgentPrompt";
 
 const PRIVATE: i8 = Visibility::Private as i8;
 
@@ -125,8 +140,7 @@ impl AgentPromptDb {
         loop {
             match once(&mut held, &call, &claim, &teams).await {
                 Ok(meta) => return Ok(CreateAgentPromptResponse { meta: Some(meta) }),
-                Err(Fail::Answer(status)) => return Err(status),
-                Err(Fail::Deadlock(e)) => retry.again(&e)?,
+                Err(fail) => retry.after(fail)?,
             }
         }
     }
@@ -259,9 +273,9 @@ async fn existing(tx: &mut Transaction<'_, MySql>, call: &Create) -> Result<Stri
     .await?;
     match row {
         Some(r) => Ok(r.try_get("id").map_err(internal)?),
-        // The holder was deleted between the refusal and this read: still a
-        // refusal, retryable by the caller.
-        None => Err(Status::aborted("the name was released while this create ran — retry").into()),
+        // The holder was deleted between the refusal and this read: the name
+        // is free, so the whole create runs again (see the module header).
+        None => Err(Fail::Rerun("the name was released while this create ran")),
     }
 }
 
