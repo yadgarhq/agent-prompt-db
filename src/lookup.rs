@@ -14,10 +14,13 @@
 //! write is a miss, and the write that follows is decided at its own claim
 //! (ADR-1051 rule 8).
 //!
-//! **THE RULE IS `yadgar-store`'s `decide`, RESTATED** because the store keeps
-//! it private: the rpc first, then the caller fingerprints. A stored NULL
-//! (every create claim) is no difference, so it replays. A lookup carries no
-//! store digest, so the caller fingerprint is the only comparison.
+//! **THE RULE IS task-db's lookup rule** (`src/idem/lookup.rs`: a claim that
+//! stores no caller fingerprint replays without a comparison), not a copy of
+//! `yadgar-store`'s private `decide`. Both compare the rpc first, then the
+//! caller fingerprints. They differ when the stored fingerprint is NULL (every
+//! create claim): `decide` then compares the request digest, but a lookup
+//! carries no digest, so this code replays. The caller fingerprint is the only
+//! comparison a lookup makes.
 //!
 //! **A MISS IS OK WITH THE ONEOF UNSET**, never an error status.
 

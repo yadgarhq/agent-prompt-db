@@ -204,9 +204,10 @@ database:
   # runs the operator sets this true; one who brings their own engine — RDS, Aurora,
   # Cloud SQL, Azure MySQL — leaves it false and points `host` above at it.
   #
-  # TURNING IT ON WHILE `yadgarhq/deploy`'s `infra/databases/agent-prompt-db.yaml` still
-  # exists puts TWO OWNERS ON ONE OBJECT NAME. Retiring that copy is filed with its
-  # own ordering, and this organisation keeps this toggle false meanwhile.
+  # THIS VALUE IS THE ONLY SWITCH FOR THIS OBJECT. No other repository renders a
+  # MariaDB for agent-prompt-db (see `templates/mariadb.yaml`), so turning it on
+  # puts no second owner on the object name. This organisation keeps it false
+  # until the argocd wiring for agent-prompt-db decides otherwise.
   #
   # THE IDENTITY FIELDS ARE THE KEYS ABOVE, not a second set of their own: the
   # instance's name is `host`, the database it bootstraps is `name`, its user is
