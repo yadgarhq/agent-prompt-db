@@ -17,6 +17,11 @@ use yadgar_store::sqlstate::{classify, Contention, DEADLOCK_RETRIES};
 /// names tables, columns and sometimes values, so it is logged, not returned.
 pub const STORAGE_ERROR: &str = "storage error";
 
+/// The `UNAVAILABLE` text of a spent [`Fail::Rerun`] budget. A create whose
+/// name was released between its 1062 and the read that names the holder is
+/// not lock contention, so it does not say so.
+pub const RERUN_SPENT: &str = "the prompt name kept changing during the call — retry";
+
 /// An engine error as a status.
 ///
 /// - `PoolTimedOut`: every connection was busy, `UNAVAILABLE`.
@@ -104,12 +109,28 @@ impl Retry {
     /// `UNAVAILABLE`: the budget is spent, or the caller has no time left for
     /// another attempt.
     pub fn again(&mut self, e: &dyn std::fmt::Display) -> Result<(), Status> {
+        self.step(|| contended(e))
+    }
+
+    /// As [`Retry::again`] for a [`Fail::Rerun`]: a spent budget answers
+    /// `UNAVAILABLE` with [`RERUN_SPENT`], and `why` is logged, not returned.
+    fn rerun(&mut self, why: &str) -> Result<(), Status> {
+        self.step(|| {
+            tracing::warn!(
+                why,
+                "agent-prompt-db create re-run budget spent; the caller may retry"
+            );
+            Status::unavailable(RERUN_SPENT)
+        })
+    }
+
+    fn step(&mut self, spent: impl FnOnce() -> Status) -> Result<(), Status> {
         let short = self
             .deadline
             .remaining()
             .is_some_and(|left| left <= DEADLINE_MARGIN);
         if self.retries >= DEADLOCK_RETRIES || short {
-            return Err(contended(e));
+            return Err(spent());
         }
         self.retries += 1;
         tracing::info!(
@@ -125,7 +146,7 @@ impl Retry {
         match fail {
             Fail::Answer(status) => Err(status),
             Fail::Deadlock(e) => self.again(&e),
-            Fail::Rerun(why) => self.again(&why),
+            Fail::Rerun(why) => self.rerun(why),
         }
     }
 }
@@ -178,6 +199,29 @@ mod tests {
             .after(Fail::Answer(Status::not_found("x")))
             .expect_err("an answer is returned");
         assert_eq!(answer.code(), tonic::Code::NotFound);
+    }
+
+    #[test]
+    fn a_spent_rerun_budget_is_not_called_lock_contention() {
+        let mut retry = Retry::new(Deadline::none());
+        for _ in 0..DEADLOCK_RETRIES {
+            retry
+                .after(Fail::Rerun("released"))
+                .expect("a retry is left");
+        }
+        let err = retry.after(Fail::Rerun("released")).expect_err("spent");
+        assert_eq!(err.code(), tonic::Code::Unavailable);
+        assert_eq!(err.message(), RERUN_SPENT);
+        assert!(!err.message().contains("lock contention"));
+        // A spent deadlock budget keeps its own text.
+        let mut retry = Retry::new(Deadline::none());
+        for _ in 0..DEADLOCK_RETRIES {
+            retry
+                .after(Fail::Deadlock(stand_in()))
+                .expect("a retry is left");
+        }
+        let err = retry.after(Fail::Deadlock(stand_in())).expect_err("spent");
+        assert_eq!(err.message(), "the store is under lock contention — retry");
     }
 
     #[test]
