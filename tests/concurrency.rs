@@ -276,3 +276,70 @@ async fn deadlocks(w: &World) -> u64 {
     let value: String = row.try_get(1).expect("value");
     value.parse().expect("a count")
 }
+
+/// Fixture for the create re-run tests: the engine itself answers error 1062
+/// (`SIGNAL ... MYSQL_ERRNO = 1062`) for the first `refusals` inserts into
+/// `agent_prompt`, while no row holds the name. That is the state of a holder
+/// deleted between the refusal and the read that names it: the create sees a
+/// duplicate it cannot name, so the attempt ends in `Fail::Rerun`. The real
+/// window cannot be hit from SQL: the 1062 leaves a shared lock on the
+/// holder's key entry, so a delete waits until the create's attempt ends. A
+/// MyISAM counter (not rolled back) counts the attempts.
+async fn refuse_inserts(w: &World, refusals: u32) {
+    for ddl in [
+        "CREATE TABLE attempts (n INT NOT NULL) ENGINE=MyISAM".to_string(),
+        "INSERT INTO attempts (n) VALUES (0)".to_string(),
+        format!(
+            "CREATE TRIGGER forced_duplicate BEFORE INSERT ON agent_prompt FOR EACH ROW \
+             BEGIN UPDATE attempts SET n = n + 1; \
+             IF (SELECT n FROM attempts) <= {refusals} THEN \
+             SIGNAL SQLSTATE '23000' SET MYSQL_ERRNO = 1062, MESSAGE_TEXT = 'forced duplicate'; \
+             END IF; END"
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&w.pool)
+            .await
+            .expect("fixture");
+    }
+}
+
+async fn attempts(w: &World) -> i32 {
+    sqlx::query_scalar("SELECT n FROM attempts")
+        .fetch_one(&w.pool)
+        .await
+        .expect("count")
+}
+
+/// A 1062 whose holder is gone by the naming read runs the create again
+/// (`Fail::Rerun`): the second attempt inserts the row. Two attempts, one row,
+/// and the caller sees a plain success.
+#[tokio::test]
+async fn a_create_whose_holder_vanished_runs_again_and_succeeds() {
+    let w = World::fresh("agent_prompt_db_concurrency_rerun").await;
+    refuse_inserts(&w, 1).await;
+    let made = w
+        .create(create_req(PATTERN, "released", "c1"))
+        .await
+        .expect("the re-run creates the row");
+    assert_eq!(w.prompt_rows().await, 1);
+    assert_eq!(w.row(&made.id).await.0, 1);
+    assert_eq!(attempts(&w).await, 2, "one refused attempt and one re-run");
+}
+
+/// The re-run shares the deadlock budget: a vanished holder on EVERY attempt
+/// answers `UNAVAILABLE` after 4 attempts, with the re-run text and not the
+/// lock-contention one, and no row is left behind.
+#[tokio::test]
+async fn a_create_whose_holder_vanishes_every_attempt_is_unavailable() {
+    let w = World::fresh("agent_prompt_db_concurrency_rerun_spent").await;
+    refuse_inserts(&w, 100).await;
+    let err = w
+        .create(create_req(PATTERN, "released", "c1"))
+        .await
+        .expect_err("every attempt is refused");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(err.message(), yadgar_agent_prompt_db::status::RERUN_SPENT);
+    assert_eq!(attempts(&w).await, 4, "one attempt and 3 re-runs");
+    assert_eq!(w.prompt_rows().await, 0);
+}
