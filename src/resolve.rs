@@ -1,13 +1,17 @@
 //! `ResolveAgentPrompts` (AP3): every live candidate of some names in reach,
 //! in one statement (ADR-1675), then the ladder in code.
 //!
-//! **THE LADDER (ADR-1618; the plan, The ladder 5 and 6).** For one name the
-//! winner is the first level, in the order SYSTEM, ORG, TEAM, USER, that holds
-//! a candidate. A SYSTEM or ORG name is final; a TEAM name is final below ORG;
-//! a USER row wins only where no governed row holds the name. When no SYSTEM
-//! or ORG row holds it and two or more of the caller's teams do, the answer is
+//! **THE LADDER (ADR-1618; the plan, The ladder 5 and 6; the seeds plan,
+//! Resolution of named items).** For one name the winner is the first rung,
+//! in the order SYSTEM, ORG, TEAM, USER, STARTER, that holds a candidate. A
+//! SYSTEM or ORG name is final; a TEAM name is final below ORG; a USER row
+//! wins only where no governed row holds the name; a STARTER row wins only
+//! where nothing else does. SYSTEM and STARTER rows share level SYSTEM, so
+//! `origin` tells the first rung from the last. When no SYSTEM or ORG row
+//! holds the name and two or more of the caller's teams do, the answer is
 //! `ambiguous_teams`, even when the caller also holds a USER row (ADR-1676
-//! under the #990 erratum). Nothing merges (D34).
+//! under the #990 erratum); `agent-prompt` renders it as `AMBIGUOUS_LEVEL:`.
+//! Nothing merges (D34).
 //!
 //! The store never refuses for one name: each name gets a winner, `missing`
 //! or `ambiguous_teams`, in request order, and `agent-prompt` decides.
@@ -21,6 +25,7 @@ use yadgar_dial::Deadline;
 use crate::bounds;
 use crate::pb::yadgar::agentprompt::v1::resolution::Outcome;
 use crate::pb::yadgar::agentprompt::v1::*;
+use crate::pb::yadgar::common::v1::Origin;
 use crate::reach::{push_list, Reach, ORG, SYSTEM, TEAM, USER};
 use crate::rows::{row_to_prompt, COLUMNS};
 use crate::service::AgentPromptDb;
@@ -84,10 +89,12 @@ fn ladder<'a>(reach: &Reach, candidates: impl Iterator<Item = &'a AgentPrompt>) 
             .copied()
             .filter(move |c| c.level == i32::from(level))
     };
-    for governed in [SYSTEM, ORG] {
-        if let Some(winner) = at(governed).next() {
-            return Outcome::Winner(winner.clone());
-        }
+    let starter = |c: &&AgentPrompt| c.origin == Origin::Starter as i32;
+    if let Some(winner) = at(SYSTEM).find(|c| !starter(c)) {
+        return Outcome::Winner(winner.clone());
+    }
+    if let Some(winner) = at(ORG).next() {
+        return Outcome::Winner(winner.clone());
     }
     let team_rows: Vec<&AgentPrompt> = at(TEAM)
         .filter(|c| {
@@ -113,7 +120,7 @@ fn ladder<'a>(reach: &Reach, candidates: impl Iterator<Item = &'a AgentPrompt>) 
             .as_ref()
             .is_some_and(|m| m.owner_user_id == reach.user())
     });
-    match own {
+    match own.or_else(|| at(SYSTEM).find(starter)) {
         Some(winner) => Outcome::Winner(winner.clone()),
         None => Outcome::Missing(true),
     }

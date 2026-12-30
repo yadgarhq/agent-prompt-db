@@ -3,7 +3,7 @@
 //! Each is one statement on one connection, under [`Reach`] (The ladder 9).
 //! The setting and every request bound are checked before the acquire.
 
-use sqlx::{MySql, QueryBuilder};
+use sqlx::{MySql, QueryBuilder, Row as _};
 use tonic::Status;
 use yadgar_dial::Deadline;
 
@@ -34,9 +34,17 @@ impl AgentPromptDb {
     ) -> Result<GetAgentPromptResponse, Status> {
         let scope = bounds::caller(&req.scope)?;
         let reach = Reach::of(scope)?;
+        // `shadowed_by` (seeds SD-AP2): for the caller's USER row, the
+        // lowest-numbered (so highest-ranked) governed level in reach that
+        // holds its kind and name; NULL, so LEVEL_UNSPECIFIED, otherwise. A
+        // USER row in reach is the caller's own (`Reach`'s USER arm).
         let mut qb = QueryBuilder::<MySql>::new(format!(
-            "SELECT {COLUMNS} FROM agent_prompt a WHERE a.id = "
+            "SELECT {COLUMNS}, CASE WHEN a.level = {USER} THEN (\
+             SELECT MIN(g.level) FROM agent_prompt g WHERE g.kind = a.kind \
+             AND g.live_name = a.name AND "
         ));
+        reach.push_governed(&mut qb, "g");
+        qb.push(") END AS shadowed_by FROM agent_prompt a WHERE a.id = ");
         qb.push_bind(req.id.clone());
         qb.push(" AND ");
         reach.push(&mut qb, "a");
@@ -48,8 +56,13 @@ impl AgentPromptDb {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found(&req.id))?;
+        let mut prompt = row_to_prompt(&row)?;
+        prompt.shadowed_by = row
+            .try_get::<Option<i8>, _>("shadowed_by")
+            .map_err(internal)?
+            .map_or(0, i32::from);
         Ok(GetAgentPromptResponse {
-            prompt: Some(row_to_prompt(&row)?),
+            prompt: Some(prompt),
         })
     }
 

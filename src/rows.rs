@@ -18,7 +18,7 @@ pub const COLUMNS: &str = "a.id, a.version, a.project_id, a.owner_user_id, a.tea
      CAST(UNIX_TIMESTAMP(a.created_at) AS SIGNED) AS created_s, \
      CAST(UNIX_TIMESTAMP(a.updated_at) AS SIGNED) AS updated_s, \
      a.level, a.kind, a.name, a.purpose, a.content, a.content_bytes, a.content_sha256, \
-     CAST(a.composes AS CHAR) AS composes";
+     CAST(a.composes AS CHAR) AS composes, a.origin";
 
 /// The columns of a summary, for the alias `a`: no content (D48). The caller
 /// adds `shadowed`.
@@ -65,7 +65,8 @@ pub fn row_to_meta(row: &MySqlRow) -> Result<Meta, Status> {
     })
 }
 
-/// An `AgentPrompt` from a row selected with [`COLUMNS`].
+/// An `AgentPrompt` from a row selected with [`COLUMNS`]. `shadowed_by` is
+/// `LEVEL_UNSPECIFIED`; `GetAgentPrompt` sets it from its own column.
 pub fn row_to_prompt(row: &MySqlRow) -> Result<AgentPrompt, Status> {
     Ok(AgentPrompt {
         meta: Some(row_to_meta(row)?),
@@ -77,6 +78,9 @@ pub fn row_to_prompt(row: &MySqlRow) -> Result<AgentPrompt, Status> {
         composes: composes_of(&text(row, "composes")?)?,
         content_bytes: row.try_get("content_bytes").map_err(internal)?,
         content_sha256: row.try_get("content_sha256").map_err(internal)?,
+        origin: small(row, "origin")?,
+        // Derived per caller, never stored: a read that can tell sets it.
+        shadowed_by: 0,
     })
 }
 

@@ -14,7 +14,7 @@
 
 use yadgar_agent_prompt_db::schema;
 
-const FROZEN: [(u64, &str, &str); 3] = [
+const FROZEN: [(u64, &str, &str); 7] = [
     (
         1,
         "create_agent_prompt",
@@ -29,6 +29,27 @@ const FROZEN: [(u64, &str, &str); 3] = [
         3,
         "agent_prompt_write_claim",
         "80b1e65eeb7580b8ad927f5d022b71e841f1b3ef243d54dadf3814ff71d74d9f",
+    ),
+    // Seeds SD-AP2.
+    (
+        4,
+        "agent_prompt_origin_columns",
+        "79d53f3334e3097dc37edf196b233a68d555facb59dad01b5e2bce6e6bc11f87",
+    ),
+    (
+        5,
+        "agent_prompt_origin_constraints",
+        "dc2d3bdc2d5f488063eb4611478c222a5472019b9e4096a37de9a55c60b6f8b4",
+    ),
+    (
+        6,
+        "create_agent_prompt_sync_lock",
+        "69ff9ae45e949458788b36c9b33268a38b33e298d0f9a34f6af559cb8ed88c8c",
+    ),
+    (
+        7,
+        "seed_agent_prompt_sync_lock",
+        "f9b4d1dabbda1fcc0a703673c0c43600f7bb8e872ae89d30f14d8a2140ef309f",
     ),
 ];
 

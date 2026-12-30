@@ -18,13 +18,16 @@
 use sqlx::{MySql, QueryBuilder};
 use tonic::Status;
 
-use crate::pb::yadgar::common::v1::{Level, Scope, Visibility};
+use crate::pb::yadgar::common::v1::{Level, Origin, Scope, Visibility};
 use crate::setting::{owner_reach, OwnerReach};
 
 pub const SYSTEM: i8 = Level::System as i8;
 pub const ORG: i8 = Level::Org as i8;
 pub const TEAM: i8 = Level::Team as i8;
 pub const USER: i8 = Level::User as i8;
+/// `origin` of a STARTER row: level SYSTEM, but ranked below every other row
+/// of its name, so it governs nothing (ADR-1618, seeds SD-AP2).
+pub const STARTER: i8 = Origin::Starter as i8;
 const TEAM_VISIBLE: i8 = Visibility::Team as i8;
 
 /// What one caller can read.
@@ -107,9 +110,13 @@ impl Reach {
 /// a live SYSTEM or ORG row, or a live TEAM row of one of `teams` (The ladder
 /// 5 and 10; AO2). The kind and name clauses are the caller's. It needs no
 /// setting: the owner arm never reaches a governed row (ADR-1623).
+///
+/// A STARTER row sits at level SYSTEM and is NOT governed: a USER row of its
+/// name is an overlay, which a create admits and a listing does not mark
+/// shadowed (seeds SD-AP2, ADR-1618).
 pub fn push_governed(qb: &mut QueryBuilder<MySql>, g: &str, teams: &[String]) {
     qb.push(format!(
-        "({g}.deleted_at IS NULL AND ({g}.level IN ({SYSTEM}, {ORG})"
+        "({g}.deleted_at IS NULL AND (({g}.level IN ({SYSTEM}, {ORG}) AND {g}.origin <> {STARTER})"
     ));
     if !teams.is_empty() {
         qb.push(format!(" OR ({g}.level = {TEAM} AND {g}.team_id IN "));

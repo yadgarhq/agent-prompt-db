@@ -1,0 +1,88 @@
+//! ADR-1616 on the sync path (seeds SD-AP2, criterion 18): a 1213 rolls the
+//! whole transaction back, so the store runs it again from the sentinel lock,
+//! at most 3 times, then answers `UNAVAILABLE`; a 1205 answers `UNAVAILABLE`
+//! with no retry.
+//!
+//! The engine raises the error itself, from a test trigger on the sync's
+//! first row write (`SIGNAL ... MYSQL_ERRNO`), so the real error number
+//! travels the driver, `classify` and `Retry`. A MyISAM counter, which no
+//! rollback undoes, counts the attempts: each attempt takes the sentinel and
+//! then reaches the trigger once.
+
+mod support;
+
+use support::*;
+use tonic::Code;
+
+/// Raise `errno` on the first `failing` row inserts into `agent_prompt`.
+async fn fail_inserts(w: &World, errno: u32, failing: u32) {
+    let state = if errno == 1213 { "40001" } else { "HY000" };
+    for ddl in [
+        "CREATE TABLE attempts (n INT NOT NULL) ENGINE=MyISAM".to_string(),
+        "INSERT INTO attempts (n) VALUES (0)".to_string(),
+        format!(
+            "CREATE TRIGGER forced_error BEFORE INSERT ON agent_prompt FOR EACH ROW \
+             BEGIN UPDATE attempts SET n = n + 1; \
+             IF (SELECT n FROM attempts) <= {failing} THEN \
+             SIGNAL SQLSTATE '{state}' SET MYSQL_ERRNO = {errno}, MESSAGE_TEXT = 'forced'; \
+             END IF; END"
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&w.pool)
+            .await
+            .expect("fixture");
+    }
+}
+
+async fn attempts(w: &World) -> i32 {
+    sqlx::query_scalar("SELECT n FROM attempts")
+        .fetch_one(&w.pool)
+        .await
+        .expect("attempts")
+}
+
+fn one() -> Vec<yadgar_agent_prompt_db::pb::yadgar::agentprompt::v1::DeclaredAgentPrompt> {
+    vec![p("governed/org/pattern/review", "c")]
+}
+
+#[tokio::test]
+async fn a_1213_on_every_attempt_is_unavailable_after_3_restarts() {
+    let w = World::fresh("agent_prompt_db_sync_1213_every").await;
+    fail_inserts(&w, 1213, u32::MAX).await;
+    let err = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect_err("every attempt deadlocks");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(attempts(&w).await, 4, "the first attempt and 3 restarts");
+    assert_eq!(w.prompt_rows().await, 0, "nothing is written");
+    assert_eq!(w.version_count().await, 0);
+}
+
+#[tokio::test]
+async fn a_1213_on_the_first_attempt_only_converges() {
+    let w = World::fresh("agent_prompt_db_sync_1213_first").await;
+    fail_inserts(&w, 1213, 1).await;
+    let r = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect("the restart converges");
+    assert_eq!(counts(&r), (1, 0, 0, 0, 0, 1));
+    assert_eq!(attempts(&w).await, 2);
+    assert_eq!(w.prompt_rows().await, 1);
+    assert_eq!(w.version_count().await, 1, "one version row, not two");
+}
+
+#[tokio::test]
+async fn a_1205_is_unavailable_with_no_retry() {
+    let w = World::fresh("agent_prompt_db_sync_1205").await;
+    fail_inserts(&w, 1205, u32::MAX).await;
+    let err = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect_err("lock wait timeout");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(attempts(&w).await, 1, "no retry");
+    assert_eq!(w.prompt_rows().await, 0);
+}

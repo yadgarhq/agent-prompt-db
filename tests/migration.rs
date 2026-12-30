@@ -1,6 +1,7 @@
 //! The schema of stage AP2 (`plans/the-agent-prompt-module.md`, "Schema"):
 //! migrations 1-3 and what the engine enforces itself (D82: a contract binds
-//! where it is enforced).
+//! where it is enforced). Seeds SD-AP2 appends migrations 4-7: `origin`,
+//! `seed_key`, their `CHECK`s and keys, and the sync sentinel.
 //!
 //! Every insert here goes straight to the table. AP2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -106,9 +107,9 @@ fn cols(names: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_3_with_the_three_tables() {
+async fn an_empty_database_boots_to_migration_7_with_the_four_tables() {
     let w = World::fresh("agent_prompt_db_migration_boot").await;
-    assert_eq!(w.applied, 3, "migrations 1-3 apply, and no other");
+    assert_eq!(w.applied, 7, "migrations 1-7 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'agent\\_prompt%' \
@@ -119,7 +120,12 @@ async fn an_empty_database_boots_to_migration_3_with_the_three_tables() {
     .expect("tables");
     assert_eq!(
         tables,
-        ["agent_prompt", "agent_prompt_version", "agent_prompt_write"]
+        [
+            "agent_prompt",
+            "agent_prompt_sync_lock",
+            "agent_prompt_version",
+            "agent_prompt_write"
+        ]
     );
 }
 
@@ -198,8 +204,15 @@ async fn the_indexes_serve_uniqueness_resolution_and_listing() {
     let w = World::fresh("agent_prompt_db_migration_indexes").await;
     let prompt = indexes(&w.pool, "agent_prompt").await;
     assert!(
-        prompt.contains(&(cols(&["kind", "level", "owner_key", "live_name"]), true)),
-        "the unique key (kind, level, owner_key, live_name): {prompt:?}"
+        prompt.contains(&(
+            cols(&["kind", "level", "origin", "owner_key", "live_name"]),
+            true
+        )),
+        "the unique key (kind, level, origin, owner_key, live_name), SD-AP2: {prompt:?}"
+    );
+    assert!(
+        prompt.contains(&(cols(&["seed_key"]), true)),
+        "seed_key is uniquely indexed, SD-AP2: {prompt:?}"
     );
     assert!(
         prompt.contains(&(cols(&["kind", "live_name", "level"]), false)),
@@ -235,14 +248,44 @@ async fn insert_prompt(
     owner_key: &str,
     name: &str,
 ) -> Result<(), sqlx::Error> {
+    // The origin and seed key the SD-AP2 `CHECK`s tie to the level: a USER
+    // row is origin 1 with no key, SYSTEM is a system row, ORG and TEAM are
+    // governed rows. An out-of-range level keeps origin 1.
+    let (origin, seed_key) = match level {
+        1 => (4, Some(format!("system/fixture/{id}"))),
+        2 | 3 => (3, Some(format!("governed/fixture/{id}"))),
+        _ => (1, None),
+    };
+    insert_classed(
+        pool,
+        id,
+        (level, origin, seed_key.as_deref()),
+        kind,
+        owner_key,
+        name,
+    )
+    .await
+}
+
+/// An `agent_prompt` row with an explicit `(level, origin, seed_key)`.
+async fn insert_classed(
+    pool: &MySqlPool,
+    id: &str,
+    class: (i64, i64, Option<&str>),
+    kind: i64,
+    owner_key: &str,
+    name: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO agent_prompt (id, project_id, owner_user_id, visibility, created_by, \
-         updated_by, level, owner_key, kind, name, purpose, content, content_bytes, \
-         content_sha256) VALUES (?, 'p', 'u1', 1, 'u1', 'u1', ?, ?, ?, ?, 'a purpose', 'c', 1, \
-         UNHEX(SHA2('c', 256)))",
+         updated_by, level, origin, seed_key, owner_key, kind, name, purpose, content, \
+         content_bytes, content_sha256) VALUES (?, 'p', 'u1', 1, 'u1', 'u1', ?, ?, ?, ?, ?, ?, \
+         'a purpose', 'c', 1, UNHEX(SHA2('c', 256)))",
     )
     .bind(id)
-    .bind(level)
+    .bind(class.0)
+    .bind(class.1)
+    .bind(class.2)
     .bind(owner_key)
     .bind(kind)
     .bind(name)
@@ -415,7 +458,7 @@ async fn every_table_is_row_format_dynamic() {
     .fetch_all(&w.pool)
     .await
     .expect("tables");
-    assert_eq!(formats.len(), 3, "{formats:?}");
+    assert_eq!(formats.len(), 4, "{formats:?}");
     for (table, format) in formats {
         assert_eq!(format, "Dynamic", "{table}");
     }
@@ -444,4 +487,180 @@ async fn composes_defaults_to_an_empty_list_and_a_version_row_stands_alone() {
     .execute(&w.pool)
     .await
     .expect("no foreign key holds a version row to a prompt row");
+}
+
+/// `(level, origin, seed_key)` of one row.
+type Class<'a> = (i64, i64, Option<&'a str>);
+
+/// MariaDB's message for a refused `CHECK` names the constraint, so each case
+/// below proves WHICH `CHECK` refused it.
+fn refused_by(err: &sqlx::Error, constraint: &str) {
+    assert_eq!(code(err), CHECK_FAILED, "{err}");
+    assert!(err.to_string().contains(constraint), "{constraint}: {err}");
+}
+
+/// SD-AP2 criterion 16, the columns: `origin` is `tinyint` NOT NULL default 1;
+/// `seed_key` is a nullable `varchar(255)` collated `utf8mb4_bin`.
+#[tokio::test]
+async fn origin_and_seed_key_have_the_planned_types() {
+    let w = World::fresh("agent_prompt_db_migration_origin_columns").await;
+    let origin = column(&w.pool, "agent_prompt", "origin").await;
+    assert!(origin.column_type.starts_with("tinyint"), "{origin:?}");
+    assert_eq!(origin.nullable, "NO", "{origin:?}");
+    let default: Option<String> = sqlx::query_scalar(
+        "SELECT CAST(column_default AS CHAR) FROM information_schema.columns \
+         WHERE table_schema = DATABASE() AND table_name = 'agent_prompt' \
+         AND column_name = 'origin'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .expect("default");
+    assert_eq!(default.as_deref(), Some("1"));
+
+    let seed_key = column(&w.pool, "agent_prompt", "seed_key").await;
+    assert_eq!(seed_key.column_type, "varchar(255)", "{seed_key:?}");
+    assert_eq!(seed_key.nullable, "YES", "{seed_key:?}");
+    assert_eq!(seed_key.collation.as_deref(), Some("utf8mb4_bin"));
+}
+
+/// SD-AP2 criterion 16, the `CHECK`s, each isolated: every case breaks
+/// exactly one of them, and the message names that one.
+#[tokio::test]
+async fn each_origin_check_refuses_its_own_case() {
+    let w = World::fresh("agent_prompt_db_migration_origin_checks").await;
+    let cases: [(Class, &str); 6] = [
+        // A USER row with a non-NULL seed_key.
+        ((4, 1, Some("user/x")), "ck_agent_prompt_seed_key"),
+        // A seeded row with no seed_key.
+        ((1, 4, None), "ck_agent_prompt_seed_key"),
+        // An origin 2 (STARTER) row at level 3 (TEAM).
+        (
+            (3, 2, Some("starter/x")),
+            "ck_agent_prompt_installation_level",
+        ),
+        // A GOVERNED row at level 1 (SYSTEM).
+        ((1, 3, Some("governed/x")), "ck_agent_prompt_governed_level"),
+        // A USER row at level 2 (ORG).
+        ((2, 1, None), "ck_agent_prompt_origin_level"),
+        // An origin outside 1-4.
+        ((1, 5, Some("x/x")), "ck_agent_prompt_origin"),
+    ];
+    for (i, (class, constraint)) in cases.into_iter().enumerate() {
+        let err = insert_classed(
+            &w.pool,
+            &format!("yadgar:agent-prompt:o{i}"),
+            class,
+            1,
+            "",
+            "n",
+        )
+        .await
+        .expect_err(constraint);
+        refused_by(&err, constraint);
+    }
+    assert_eq!(count_prompts(&w.pool).await, 0);
+
+    // Every legal pair of origin and level is admitted.
+    for (i, (level, origin, key)) in [
+        (4, 1, None),
+        (1, 4, Some("system/pattern/n")),
+        (1, 2, Some("starter/pattern/n")),
+        (2, 3, Some("governed/org/pattern/n")),
+        (3, 3, Some("governed/team:t/pattern/n")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        insert_classed(
+            &w.pool,
+            &format!("yadgar:agent-prompt:ok{i}"),
+            (level, origin, key),
+            1,
+            if level == 3 { "yadgar:team:t" } else { "" },
+            "n",
+        )
+        .await
+        .unwrap_or_else(|e| panic!("level {level}, origin {origin}: {e}"));
+    }
+}
+
+/// `seed_key` is unique across every row, live or deleted.
+#[tokio::test]
+async fn a_seed_key_is_held_once() {
+    let w = World::fresh("agent_prompt_db_migration_seed_key_unique").await;
+    insert_classed(
+        &w.pool,
+        "yadgar:agent-prompt:k1",
+        (1, 4, Some("system/pattern/a")),
+        1,
+        "",
+        "a",
+    )
+    .await
+    .expect("first");
+    let err = insert_classed(
+        &w.pool,
+        "yadgar:agent-prompt:k2",
+        (1, 4, Some("system/pattern/a")),
+        2,
+        "",
+        "b",
+    )
+    .await
+    .expect_err("same seed key");
+    assert_eq!(code(&err), DUPLICATE, "{err}");
+}
+
+/// The unique key carries `origin`: a SYSTEM and a STARTER row of one kind
+/// and name share level 1 and the empty owner key, and both stand.
+#[tokio::test]
+async fn a_system_and_a_starter_row_share_a_name() {
+    let w = World::fresh("agent_prompt_db_migration_origin_key").await;
+    insert_classed(
+        &w.pool,
+        "yadgar:agent-prompt:s",
+        (1, 4, Some("system/pattern/r")),
+        1,
+        "",
+        "r",
+    )
+    .await
+    .expect("system");
+    insert_classed(
+        &w.pool,
+        "yadgar:agent-prompt:t",
+        (1, 2, Some("starter/pattern/r")),
+        1,
+        "",
+        "r",
+    )
+    .await
+    .expect("starter of the same name");
+    let err = insert_classed(
+        &w.pool,
+        "yadgar:agent-prompt:u",
+        (1, 2, Some("starter/pattern/r2")),
+        1,
+        "",
+        "r",
+    )
+    .await
+    .expect_err("a second live starter row of the name");
+    assert_eq!(code(&err), DUPLICATE, "{err}");
+}
+
+/// The sync sentinel holds exactly one row, `id = 1`.
+#[tokio::test]
+async fn the_sync_sentinel_holds_one_row() {
+    let w = World::fresh("agent_prompt_db_migration_sentinel").await;
+    let ids: Vec<u8> = sqlx::query_scalar("SELECT id FROM agent_prompt_sync_lock")
+        .fetch_all(&w.pool)
+        .await
+        .expect("sentinel");
+    assert_eq!(ids, vec![1]);
+    let err = sqlx::query("INSERT INTO agent_prompt_sync_lock (id) VALUES (2)")
+        .execute(&w.pool)
+        .await
+        .expect_err("a second row");
+    refused_by(&err, "ck_agent_prompt_sync_lock_one");
 }

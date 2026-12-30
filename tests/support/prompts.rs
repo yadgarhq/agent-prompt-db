@@ -3,7 +3,9 @@
 //! - Scope `S1` is user `u1`, project `acme/a`, teams `["t1","t2"]`, with
 //!   `owner_reads_own_record` stated ON at the organisation.
 //! - "Seed" is a direct SQL `INSERT` of a TEAM, ORG or SYSTEM row, owned and
-//!   created by `yadgar_store::SYSTEM_USER_ID` (ADR-1623).
+//!   created by `yadgar_store::SYSTEM_USER_ID` (ADR-1623). From SD-AP2 it
+//!   carries the `origin` and a `seed_key` the migration 5 `CHECK`s demand:
+//!   GOVERNED (3) for ORG and TEAM, SYSTEM (4) for SYSTEM.
 //! - "Soft-deleted by SQL" is a direct `UPDATE ... SET deleted_at`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,9 +139,14 @@ impl World {
         } else {
             ("", "", 3i8)
         };
+        let (origin, seed_key) = if level == SYSTEM {
+            (4i8, format!("system/fixture/{id}"))
+        } else {
+            (3i8, format!("governed/fixture/{id}"))
+        };
         self.insert_row(
             &id,
-            level,
+            (level, origin, Some(seed_key.as_str())),
             owner_key,
             team_id,
             visibility,
@@ -158,16 +165,17 @@ impl World {
             "yadgar:agent-prompt:00000000-0000-7000-8000-{:012}",
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
-        self.insert_row(&id, USER, user, "", 1, user, kind, name)
+        self.insert_row(&id, (USER, 1, None), user, "", 1, user, kind, name)
             .await;
         id
     }
 
+    /// `class` is `(level, origin, seed_key)`.
     #[allow(clippy::too_many_arguments)]
     async fn insert_row(
         &self,
         id: &str,
-        level: i8,
+        class: (i8, i8, Option<&str>),
         owner_key: &str,
         team_id: &str,
         visibility: i8,
@@ -177,9 +185,10 @@ impl World {
     ) {
         sqlx::query(
             "INSERT INTO agent_prompt (id, project_id, owner_user_id, team_id, visibility, \
-             created_by, updated_by, level, owner_key, kind, name, purpose, content, \
-             content_bytes, content_sha256) \
-             VALUES (?, 'seed', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seeded', ?, ?, UNHEX(SHA2(?, 256)))",
+             created_by, updated_by, level, origin, seed_key, owner_key, kind, name, purpose, \
+             content, content_bytes, content_sha256) \
+             VALUES (?, 'seed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seeded', ?, ?, \
+             UNHEX(SHA2(?, 256)))",
         )
         .bind(id)
         .bind(owner)
@@ -187,7 +196,9 @@ impl World {
         .bind(visibility)
         .bind(owner)
         .bind(owner)
-        .bind(level)
+        .bind(class.0)
+        .bind(class.1)
+        .bind(class.2)
         .bind(owner_key)
         .bind(kind as i8)
         .bind(name)
