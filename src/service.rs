@@ -61,6 +61,29 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     }
 }
 
+/// The scope D67 records for a `SyncAgentPrompts` call (yaadgaar 1412, item 5;
+/// the estate's answer to ledger 1580 is project-db's `recorded_scope`,
+/// yaadgaar 630).
+///
+/// The handler starts its `Call` before [`crate::caller::admit`] runs, so a
+/// refused call is recorded too. On a refused call every identity field of the
+/// `Scope` is a claim nobody verified, and a record carrying it would
+/// attribute the refusal to the principal the caller named. So a refused call
+/// records `request_id` only: D67's join key, which is not an identity claim.
+/// An admitted call records the whole scope.
+///
+/// ONE FUNCTION DECIDES BOTH: it calls `admit`, which `sync_as` refuses on.
+fn recorded_scope(caller: Option<&str>, scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
+    let claimed = tel_scope(scope);
+    if crate::caller::admit(caller).is_ok() {
+        return claimed;
+    }
+    yadgar_telemetry::observe::Scope {
+        request_id: claimed.request_id,
+        ..Default::default()
+    }
+}
+
 /// What a handler records on success: the response and how many rows it
 /// carries.
 fn envelope<T: prost::Message + std::fmt::Debug>(response: &T, rows: u32) -> Outcome {
@@ -273,7 +296,8 @@ impl AgentPromptDbService for AgentPromptDb {
             SERVICE,
             "SyncAgentPrompts",
             Kind::Write,
-            tel_scope(&req.scope),
+            // THE CLAIMED SCOPE ONLY WHEN THE CALL WOULD BE ADMITTED.
+            recorded_scope(caller.as_deref(), &req.scope),
         );
         call.run(
             async move { self.sync_as(caller.as_deref(), req, deadline).await },
@@ -282,5 +306,55 @@ impl AgentPromptDbService for AgentPromptDb {
         )
         .await
         .map(Response::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caller::SYNC_CALLER;
+
+    /// A scope claiming every identity field, as a refused sync might.
+    fn claimed() -> Option<Scope> {
+        Some(Scope {
+            request_id: "r-1".into(),
+            instance_id: "i-1".into(),
+            user_id: "yadgar:system:seeder".into(),
+            project_id: "a/claimed".into(),
+            ..Default::default()
+        })
+    }
+
+    /// An admitted sync records its scope whole.
+    #[test]
+    fn an_admitted_sync_records_its_scope_whole() {
+        let tel = recorded_scope(Some(SYNC_CALLER), &claimed());
+        assert_eq!(
+            (
+                &*tel.request_id,
+                &*tel.instance_id,
+                &*tel.user_id,
+                &*tel.project_id
+            ),
+            ("r-1", "i-1", "yadgar:system:seeder", "a/claimed")
+        );
+    }
+
+    /// A refused sync records `request_id` and no identity claim.
+    #[test]
+    fn a_refused_sync_records_only_its_request_id() {
+        for caller in [
+            None,
+            Some(""),
+            Some("gateway-caller"),
+            Some("Agent-Prompt-Caller"),
+        ] {
+            let tel = recorded_scope(caller, &claimed());
+            assert_eq!(tel.request_id, "r-1", "{caller:?}");
+            assert_eq!(tel.instance_id, "", "{caller:?}");
+            assert_eq!(tel.user_id, "", "{caller:?}");
+            assert_eq!(tel.project_id, "", "{caller:?}");
+        }
+        assert_eq!(recorded_scope(None, &None).request_id, "");
     }
 }

@@ -366,3 +366,115 @@ async fn a_seed_key_that_disagrees_with_its_fields_is_refused() {
     }
     assert_eq!(w.prompt_rows().await, 0);
 }
+
+fn set_of(
+    names: &[&str],
+) -> Vec<yadgar_agent_prompt_db::pb::yadgar::agentprompt::v1::DeclaredAgentPrompt> {
+    names
+        .iter()
+        .map(|n| p(&format!("governed/org/pattern/{n}"), "c"))
+        .collect()
+}
+
+/// Item 2 of yaadgar task 1412: the guard's denominator is the LIVE rows, so
+/// soft-deleted rows do not dilute it. 4 live and 2 soft-deleted: removing 3
+/// is more than half of 4, though not of 6.
+#[tokio::test]
+async fn the_guard_counts_live_rows_only() {
+    let w = World::fresh("agent_prompt_db_sync_guard_live").await;
+    w.sync(sync_req(
+        GOVERNED,
+        set_of(&["a", "b", "c", "d", "e", "f"]),
+        false,
+    ))
+    .await
+    .expect("six");
+    let r = w
+        .sync(sync_req(GOVERNED, set_of(&["a", "b", "c", "d"]), false))
+        .await
+        .expect("2 of 6 is admitted");
+    assert_eq!(r.removed, 2);
+    let before = w.stored().await;
+    assert_eq!(before.iter().filter(|s| s.deleted).count(), 2);
+
+    let err = w
+        .sync(sync_req(GOVERNED, set_of(&["a"]), false))
+        .await
+        .expect_err("3 of 4 live");
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err:?}");
+    assert!(
+        err.message().contains("3 of the 4 live"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(w.stored().await, before, "nothing changes");
+}
+
+/// Item 3: a row already removed is not removed again. The same reduced
+/// request twice answers `removed 0` the second time and leaves every version.
+#[tokio::test]
+async fn a_removal_converges_on_the_second_request() {
+    let w = World::fresh("agent_prompt_db_sync_converge").await;
+    w.sync(sync_req(GOVERNED, set_of(&["a", "b", "c"]), false))
+        .await
+        .expect("three");
+    let reduced = || sync_req(GOVERNED, set_of(&["a"]), true);
+    let first = w.sync(reduced()).await.expect("first");
+    assert_eq!(counts(&first), (0, 0, 0, 2, 1, 1));
+    let before = w.stored().await;
+
+    let second = w.sync(reduced()).await.expect("second");
+    assert_eq!(counts(&second), (0, 0, 0, 0, 1, 1), "removed 0");
+    assert_eq!(w.stored().await, before, "no version moves");
+}
+
+/// Item 4: a change of `purpose` alone, or of `composes` alone, is an update.
+#[tokio::test]
+async fn a_changed_purpose_or_composes_updates_the_row() {
+    let w = World::fresh("agent_prompt_db_sync_differs").await;
+    let key = "governed/org/pattern/review";
+    w.sync(sync_req(GOVERNED, vec![p(key, "c")], false))
+        .await
+        .expect("first");
+
+    let mut purpose = p(key, "c");
+    purpose.purpose = "another purpose".into();
+    let r = w
+        .sync(sync_req(GOVERNED, vec![purpose.clone()], false))
+        .await
+        .expect("purpose");
+    assert_eq!(counts(&r), (0, 1, 0, 0, 0, 1), "purpose alone updates");
+
+    let mut composes = purpose;
+    composes.composes = vec!["other".into()];
+    let r = w
+        .sync(sync_req(GOVERNED, vec![composes.clone()], false))
+        .await
+        .expect("composes");
+    assert_eq!(counts(&r), (0, 1, 0, 0, 0, 1), "composes alone updates");
+
+    let r = w
+        .sync(sync_req(GOVERNED, vec![composes], false))
+        .await
+        .expect("same");
+    assert_eq!(counts(&r), (0, 0, 0, 0, 1, 1));
+}
+
+/// Item 4: the team/org name check is per kind. An ORG pattern and a TEAM
+/// discipline of one name are different names.
+#[tokio::test]
+async fn a_team_discipline_may_share_an_org_pattern_s_name() {
+    let w = World::fresh("agent_prompt_db_sync_name_kind").await;
+    let r = w
+        .sync(sync_req(
+            GOVERNED,
+            vec![
+                p("governed/org/pattern/review", "c"),
+                p("governed/team:backend/discipline/review", "c"),
+            ],
+            false,
+        ))
+        .await
+        .expect("a kind apart is a name apart");
+    assert_eq!(counts(&r), (2, 0, 0, 0, 0, 2));
+}

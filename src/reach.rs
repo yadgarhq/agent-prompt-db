@@ -6,8 +6,11 @@
 //! - it is SYSTEM or ORG: everyone reads it;
 //! - it is TEAM and its `team_id` is one of `Scope.team_ids`;
 //! - it is USER and the caller owns it (D12's PRIVATE arm);
-//! - ADR-0522's owner arm: it is TEAM-visible, the caller owns it, and
-//!   `owner_reads_own_record` resolves ON for its `team_id`.
+//! - ADR-0522's owner arm: it is a runtime row (`origin = ORIGIN_USER`),
+//!   TEAM-visible, the caller owns it, and `owner_reads_own_record` resolves
+//!   ON for its `team_id`. A seeded row is owned by `U0` (ADR-1623) and is
+//!   TEAM-visible at level TEAM, so without the `origin` clause a scope whose
+//!   user is `U0` would read every team's governed rows.
 //!
 //! A deleted row is in nobody's reach. `Meta.project_id` never filters.
 //!
@@ -28,6 +31,8 @@ pub const USER: i8 = Level::User as i8;
 /// `origin` of a STARTER row: level SYSTEM, but ranked below every other row
 /// of its name, so it governs nothing (ADR-1618, seeds SD-AP2).
 pub const STARTER: i8 = Origin::Starter as i8;
+/// `origin` of a row the runtime API wrote: the only kind a user owns.
+const RUNTIME: i8 = Origin::User as i8;
 const TEAM_VISIBLE: i8 = Visibility::Team as i8;
 
 /// What one caller can read.
@@ -85,7 +90,7 @@ impl Reach {
             return;
         }
         qb.push(format!(
-            " OR ({t}.visibility = {TEAM_VISIBLE} AND {t}.owner_user_id = "
+            " OR ({t}.origin = {RUNTIME} AND {t}.visibility = {TEAM_VISIBLE} AND {t}.owner_user_id = "
         ));
         qb.push_bind(self.user.clone());
         let exceptions = self.owner.exceptions();
@@ -109,7 +114,8 @@ impl Reach {
 /// Push "a governed row in reach holds this kind and name" for the alias `g`:
 /// a live SYSTEM or ORG row, or a live TEAM row of one of `teams` (The ladder
 /// 5 and 10; AO2). The kind and name clauses are the caller's. It needs no
-/// setting: the owner arm never reaches a governed row (ADR-1623).
+/// setting: the owner arm is limited to runtime rows (`origin = ORIGIN_USER`),
+/// so it never reaches a governed row, though `U0` owns every one (ADR-1623).
 ///
 /// A STARTER row sits at level SYSTEM and is NOT governed: a USER row of its
 /// name is an overlay, which a create admits and a listing does not mark
@@ -177,6 +183,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("a.visibility = 2"), "{text}");
+        assert!(text.contains("a.origin = 1 AND a.visibility = 2"), "{text}");
     }
 
     #[test]
