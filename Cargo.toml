@@ -30,7 +30,7 @@ description = "The agent-prompt module's -db twin: the only writer of its store,
 # `v0.9.0` CARRIES THE IDEMPOTENCY CLAIM UNIT (`idem`, tag S1, ADR-1620), whose
 # column contract `agent_prompt_write` follows, and `SYSTEM_USER_ID` (S1b,
 # ADR-1623), the owner of every seeded row. AP2 calls neither; AP3 does.
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.1" }
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.3" }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"
 # feature on tonic itself.
 tonic = { version = "0.14", default-features = false, features = [
@@ -128,7 +128,7 @@ serde_json = "1"
 # it records on `metrics` 0.25, the facade `yadgar-telemetry` exports. The
 # crate's own `Cargo.toml` still says 0.1.0 at this tag, so `cargo tree`
 # prints `yadgar-sweep v0.1.0`; the tag is what pins it.
-yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4" }
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.6" }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -147,7 +147,7 @@ tonic = { version = "0.14", default-features = false, features = ["channel"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 # The sweep's test hooks (run after each committed batch), for the
 # integration tests only. Never in the shipped tree.
-yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4", features = ["test-support"] }
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.6", features = ["test-support"] }
 # A captured subscriber with `log` bridged, for the race suite's "no replica
 # logs an error" (`tests/sweep_tombstone_race.rs`).
 tracing-log = "0.2"

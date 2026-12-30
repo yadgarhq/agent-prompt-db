@@ -1,7 +1,9 @@
 //! ADR-1616 on the sync path (seeds SD-AP2, criterion 18): a 1213 rolls the
 //! whole transaction back, so the store runs it again from the sentinel lock,
 //! at most 3 times, then answers `UNAVAILABLE`; a 1205 answers `UNAVAILABLE`
-//! with no retry.
+//! with no retry. A 1020 (`ER_CHECKREAD`, a locking read of a row that changed
+//! after this transaction's snapshot) takes the same retry path as a 1213
+//! since `yadgar-store` v0.9.3 (yaadgaar 1430).
 //!
 //! The engine raises the error itself, from a test trigger on the sync's
 //! first row write (`SIGNAL ... MYSQL_ERRNO`), so the real error number
@@ -106,6 +108,34 @@ async fn a_1205_is_unavailable_with_no_retry() {
     assert_eq!(err.code(), Code::Unavailable, "{err:?}");
     assert_eq!(attempts(&w).await, 1, "no retry");
     assert_eq!(w.prompt_rows().await, 0);
+}
+
+/// yaadgaar 1430: `yadgar-store` v0.9.3 folds 1020 into the deadlock retry.
+/// At v0.9.1 `classify` answered `Internal` and the sync ran once.
+#[tokio::test]
+async fn a_1020_on_every_attempt_is_unavailable_after_3_restarts() {
+    let w = World::fresh("agent_prompt_db_sync_1020_every").await;
+    fail_inserts(&w, 1020, u32::MAX).await;
+    let err = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect_err("every attempt hits a snapshot conflict");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(attempts(&w).await, 4, "the first attempt and 3 restarts");
+    assert_eq!(w.prompt_rows().await, 0, "nothing is written");
+}
+
+#[tokio::test]
+async fn a_1020_on_the_first_attempt_only_converges() {
+    let w = World::fresh("agent_prompt_db_sync_1020_first").await;
+    fail_inserts(&w, 1020, 1).await;
+    let r = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect("the restart converges");
+    assert_eq!(counts(&r), (1, 0, 0, 0, 0, 1));
+    assert_eq!(attempts(&w).await, 2);
+    assert_eq!(w.prompt_rows().await, 1);
 }
 
 /// Item 4 of yaadgar task 1412: a 1213 on the SECOND row of an attempt, after
