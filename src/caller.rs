@@ -11,21 +11,30 @@
 //! RPC here keeps `networkPolicy.clients` as its only admission rule (#802).
 
 use tonic::Status;
+use yadgar_store::SYSTEM_USER_ID;
+
+use crate::pb::yadgar::common::v1::Scope;
 
 /// The ONE caller `SyncAgentPrompts` admits: the common name on
 /// `agent-prompt`'s client leaf, as `platform` issues it.
 pub const SYNC_CALLER: &str = "agent-prompt-caller";
 
-/// `PERMISSION_DENIED` unless `caller` is exactly [`SYNC_CALLER`]. Checked
-/// before the request is read and before any connection is taken.
-pub fn admit(caller: Option<&str>) -> Result<(), Status> {
-    if caller == Some(SYNC_CALLER) {
+/// `PERMISSION_DENIED` unless `caller` is exactly [`SYNC_CALLER`] AND the
+/// request's `Scope.user_id` is U0, `yadgar_store::SYSTEM_USER_ID` (ADR-1888,
+/// proto v15.0.0). The `-db` admits only its own relay's leaf, and repeats the
+/// U0 scope check so a relay bug cannot pass a real user's scope into a
+/// seeded-content write. A missing scope is a scope with an empty `user_id`.
+/// Checked before the request is read and before any connection is taken.
+pub fn admit(caller: Option<&str>, scope: Option<&Scope>) -> Result<(), Status> {
+    let user = scope.map_or("", |s| s.user_id.as_str());
+    if caller == Some(SYNC_CALLER) && user == SYSTEM_USER_ID {
         return Ok(());
     }
     Err(Status::permission_denied(format!(
-        "SyncAgentPrompts is callable by `agent-prompt` only: the client certificate must \
-         name {SYNC_CALLER:?}, and this one names {}. Every module's leaf verifies against \
-         the same authority, so verification alone admits nobody here",
+        "SyncAgentPrompts is callable by `agent-prompt` only, as U0: the client certificate \
+         must name {SYNC_CALLER:?} and Scope.user_id must be {SYSTEM_USER_ID:?}. This call's \
+         certificate names {} and its scope names {user:?}. Every module's leaf verifies \
+         against the same authority, so verification alone admits nobody here",
         caller.map_or_else(|| "no caller".to_string(), |c| format!("{c:?}"))
     )))
 }
@@ -34,17 +43,50 @@ pub fn admit(caller: Option<&str>) -> Result<(), Status> {
 mod tests {
     use super::*;
 
+    fn scope(user_id: &str) -> Scope {
+        Scope {
+            user_id: user_id.into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn only_the_exact_name_is_admitted() {
-        assert!(admit(Some(SYNC_CALLER)).is_ok());
+    fn only_the_exact_name_with_u0_is_admitted() {
+        assert!(admit(Some(SYNC_CALLER), Some(&scope(SYSTEM_USER_ID))).is_ok());
         for other in [
             None,
             Some(""),
             Some("seeder-caller"),
             Some("Agent-Prompt-Caller"),
         ] {
-            let err = admit(other).expect_err("refused");
+            let err = admit(other, Some(&scope(SYSTEM_USER_ID))).expect_err("refused");
             assert_eq!(err.code(), tonic::Code::PermissionDenied, "{other:?}");
         }
+    }
+
+    #[test]
+    fn the_right_leaf_with_any_other_scope_is_refused() {
+        let real = scope("yadgar:user:0192f0a0-0000-7000-8000-000000000042");
+        let near = scope(&format!("{SYSTEM_USER_ID} "));
+        let cases: [(&str, Option<&Scope>); 5] = [
+            ("a real user", Some(&real)),
+            (
+                "the old seeder principal",
+                Some(&scope("yadgar:system:seeder")),
+            ),
+            ("an empty user id", Some(&scope(""))),
+            ("a near-miss of U0", Some(&near)),
+            ("no scope", None),
+        ];
+        for (what, s) in cases {
+            let err = admit(Some(SYNC_CALLER), s).expect_err(what);
+            assert_eq!(err.code(), tonic::Code::PermissionDenied, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_leaf_with_u0_is_refused() {
+        let err = admit(Some("seeder-caller"), Some(&scope(SYSTEM_USER_ID))).expect_err("refused");
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
     }
 }

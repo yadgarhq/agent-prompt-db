@@ -28,6 +28,7 @@ use yadgar_agent_prompt_db::pb::yadgar::agentprompt::v1::agent_prompt_db_service
 use yadgar_agent_prompt_db::pb::yadgar::agentprompt::v1::{
     SyncAgentPromptsRequest, SyncAgentPromptsResponse,
 };
+use yadgar_agent_prompt_db::pb::yadgar::common::v1::Scope;
 use yadgar_agent_prompt_db::service::AgentPromptDb;
 
 const SERVED_NAME: &str = "localhost";
@@ -215,6 +216,60 @@ async fn every_other_verifying_leaf_is_refused_and_nothing_is_written() {
         assert!(err.message().contains(name), "{name}: {}", err.message());
     }
     assert_eq!(w.prompt_rows().await, 0);
+}
+
+/// ADR-1888: the right leaf is not enough. A scope whose `user_id` is not U0
+/// (a real user, an empty id, no scope at all, a near-miss) is refused
+/// `PERMISSION_DENIED` before any write, and the leaf alone still reads as
+/// admitted on the U0 case above.
+#[tokio::test]
+async fn the_right_leaf_with_a_scope_other_than_u0_is_refused_and_nothing_is_written() {
+    let w = World::fresh("agent_prompt_db_sync_caller_scope_refused").await;
+    let pki = Pki::new();
+    let (port, _files) = serve("scope-refused", &pki, AgentPromptDb::new(w.pool.clone())).await;
+    let others: [(&str, Option<Scope>); 5] = [
+        (
+            "a real user",
+            scope_of("yadgar:user:0192f0a0-0000-7000-8000-000000000042"),
+        ),
+        ("the old seeder principal", scope_of("yadgar:system:seeder")),
+        ("an empty user id", scope_of("")),
+        ("a near-miss of U0", scope_of(&format!("{U0} "))),
+        ("no scope", None),
+    ];
+    for (what, scope) in others {
+        let mut req = one();
+        req.scope = scope;
+        let err = sync_over_tls(port, &pki, pki.client("agent-prompt-caller"), req)
+            .await
+            .expect_err(what);
+        assert_eq!(err.code(), Code::PermissionDenied, "{what}: {err:?}");
+    }
+    assert_eq!(w.prompt_rows().await, 0);
+}
+
+/// ADR-1888: the U0 scope does not rescue a wrong leaf.
+#[tokio::test]
+async fn a_wrong_leaf_with_the_u0_scope_is_refused_and_nothing_is_written() {
+    let w = World::fresh("agent_prompt_db_sync_caller_wrong_leaf_u0").await;
+    let pki = Pki::new();
+    let (port, _files) = serve("wrong-leaf-u0", &pki, AgentPromptDb::new(w.pool.clone())).await;
+    for name in ["seeder-caller", "gateway-caller"] {
+        let err = sync_over_tls(port, &pki, pki.client(name), one())
+            .await
+            .expect_err(name);
+        assert_eq!(err.code(), Code::PermissionDenied, "{name}: {err:?}");
+    }
+    assert_eq!(w.prompt_rows().await, 0);
+}
+
+/// A scope carrying only `user_id`.
+fn scope_of(user_id: &str) -> Option<Scope> {
+    Some(Scope {
+        user_id: user_id.into(),
+        request_id: "r1".into(),
+        ..Default::default()
+    })
 }
 
 /// The check runs before any connection is taken: a pool that points nowhere
