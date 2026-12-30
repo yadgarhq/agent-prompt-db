@@ -6,7 +6,7 @@ mod support;
 use support::*;
 use tonic::Code;
 use yadgar_agent_prompt_db::pb::yadgar::agentprompt::v1::{
-    AgentPromptSummary, ListAgentPromptsRequest,
+    AgentPromptSummary, ListAgentPromptVersionsRequest, ListAgentPromptsRequest,
 };
 use yadgar_agent_prompt_db::pb::yadgar::common::v1::Level;
 
@@ -205,4 +205,56 @@ async fn a_bad_request_is_refused() {
         let err = w.list(r).await.expect_err(why);
         assert_eq!(err.code(), Code::InvalidArgument, "{why}: {err:?}");
     }
+}
+
+/// ADR-1623's `U0` owns every seeded row, and ADR-0522's owner arm lets an
+/// owner read its own TEAM-visible rows. The arm must never reach a governed
+/// row, so `U0` with the setting ON and no team reads no TEAM row, through
+/// List, Get and the history reads (yaadgar task 1412, item 1).
+#[tokio::test]
+async fn u0_with_no_teams_reads_no_governed_team_row() {
+    let w = World::fresh("agent_prompt_db_list_u0_owner_arm").await;
+    let t1 = w.seed(TEAM, "t1", PATTERN, "t1-only").await;
+    let t2 = w.seed(TEAM, "t2", PATTERN, "t2-only").await;
+    let org = w.seed(ORG, "", PATTERN, "for-all").await;
+    let u0 = || scope_of(U0, "acme/a", &[]);
+
+    let listed = w
+        .list(ListAgentPromptsRequest {
+            scope: u0(),
+            ..Default::default()
+        })
+        .await
+        .expect("list")
+        .prompts;
+    assert_eq!(names(&listed), ["for-all"], "no TEAM row for U0");
+    assert_eq!(listed[0].id, org);
+
+    for id in [&t1, &t2] {
+        let err = w
+            .get(u0(), id)
+            .await
+            .expect_err("a team row is out of reach");
+        assert_eq!(err.code(), Code::NotFound, "{err:?}");
+        let err = w
+            .versions(ListAgentPromptVersionsRequest {
+                scope: u0(),
+                id: id.clone(),
+                ..Default::default()
+            })
+            .await
+            .expect_err("history is gated the same way");
+        assert_eq!(err.code(), Code::NotFound, "{err:?}");
+    }
+    // The member of a team still reads that team's row.
+    let member = scope_of("u1", "acme/a", &["t1"]);
+    assert_eq!(
+        w.get(member, &t1)
+            .await
+            .expect("member")
+            .meta
+            .expect("meta")
+            .id,
+        t1
+    );
 }

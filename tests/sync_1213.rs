@@ -35,6 +35,27 @@ async fn fail_inserts(w: &World, errno: u32, failing: u32) {
     }
 }
 
+/// Raise a 1213 on the `nth` row insert only, so an attempt that writes
+/// earlier rows is partial when it fails.
+async fn fail_nth_insert(w: &World, nth: u32) {
+    for ddl in [
+        "CREATE TABLE attempts (n INT NOT NULL) ENGINE=MyISAM".to_string(),
+        "INSERT INTO attempts (n) VALUES (0)".to_string(),
+        format!(
+            "CREATE TRIGGER forced_error BEFORE INSERT ON agent_prompt FOR EACH ROW \
+             BEGIN UPDATE attempts SET n = n + 1; \
+             IF (SELECT n FROM attempts) = {nth} THEN \
+             SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'forced'; \
+             END IF; END"
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&w.pool)
+            .await
+            .expect("fixture");
+    }
+}
+
 async fn attempts(w: &World) -> i32 {
     sqlx::query_scalar("SELECT n FROM attempts")
         .fetch_one(&w.pool)
@@ -85,4 +106,29 @@ async fn a_1205_is_unavailable_with_no_retry() {
     assert_eq!(err.code(), Code::Unavailable, "{err:?}");
     assert_eq!(attempts(&w).await, 1, "no retry");
     assert_eq!(w.prompt_rows().await, 0);
+}
+
+/// Item 4 of yaadgar task 1412: a 1213 on the SECOND row of an attempt, after
+/// the first row was written, rolls the first row back too. The restart then
+/// writes both rows once: two rows, two version rows, and four insert attempts.
+#[tokio::test]
+async fn a_1213_on_the_second_row_rolls_back_the_first() {
+    let w = World::fresh("agent_prompt_db_sync_1213_partial").await;
+    fail_nth_insert(&w, 2).await;
+    let both = vec![
+        p("governed/org/pattern/one", "c"),
+        p("governed/org/pattern/two", "c"),
+    ];
+    let r = w
+        .sync(sync_req(GOVERNED, both, false))
+        .await
+        .expect("the restart converges");
+    assert_eq!(counts(&r), (2, 0, 0, 0, 0, 2));
+    assert_eq!(attempts(&w).await, 4, "row 1, row 2 (fails), row 1, row 2");
+    assert_eq!(w.prompt_rows().await, 2);
+    assert_eq!(
+        w.version_count().await,
+        2,
+        "no version row of the lost attempt"
+    );
 }

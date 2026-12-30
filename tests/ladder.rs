@@ -253,3 +253,15 @@ async fn the_live_cas_never_matches_a_seeded_row() {
     }
     assert_eq!(w.stored().await, before, "every seeded row is unchanged");
 }
+
+/// Item 4 of yaadgar task 1412: `shadowed_by` names the HIGHEST-ranked
+/// governed level (the lowest number) when two levels hold the name.
+#[tokio::test]
+async fn shadowed_by_names_the_highest_of_two_governed_levels() {
+    let w = World::fresh("agent_prompt_db_ladder_shadow_min").await;
+    let user = mine(&w, "held").await;
+    w.seed(SYSTEM, "", PATTERN, "held").await;
+    w.seed(ORG, "", PATTERN, "held").await;
+    let got = w.get(u1(), &user).await.expect("get");
+    assert_eq!(got.shadowed_by, Level::System as i32);
+}
