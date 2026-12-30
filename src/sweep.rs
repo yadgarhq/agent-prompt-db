@@ -21,18 +21,32 @@
 //! batch that deleted its last version row with budget left, so no version row
 //! outlives its prompt row, even when a pass stops between batches.
 //!
+//! **THE SENTINEL FIRST (yaadgaar #1427).** A batch's first statement is
+//! [`SENTINEL_STATEMENT`], the same `agent_prompt_sync_lock` row 1
+//! `FOR UPDATE` that `SyncAgentPrompts` takes first. The sync then locks its
+//! origin's rows in `seed_key` order, and the batch locks prompts in
+//! `(deleted_at, id)` order. Two seeded tombstones whose two orders disagree
+//! would otherwise be a deadlock cycle between a batch and a sync. With the
+//! sentinel held by each for its whole transaction, they never hold prompt
+//! rows at the same time. The cost: a batch waits for a sync in flight, and a
+//! sync for a batch. A live write never takes the sentinel and locks one row,
+//! so it forms no cycle with either.
+//!
 //! **LOCK FIRST (ADR-1852).** Each prompt starts with [`LOCK_STATEMENT`], a
 //! locking read (`FOR UPDATE`) of the oldest expired prompt on migration 8's
-//! index; no plain read opens a snapshot before it. The crate runs every batch
-//! at READ COMMITTED. Every writer of a version row (update, the sync's
-//! restore) first locks the prompt row, so while the batch holds that lock no
-//! version row of the prompt is added, and a sync cannot restore a tombstone
-//! the batch is erasing.
+//! index; no plain read opens a snapshot before it or before the sentinel.
+//! The crate runs every batch at READ COMMITTED. Every writer of a version row
+//! (update, the sync's restore) first locks the prompt row, so while the batch
+//! holds that lock no version row of the prompt is added, and a sync cannot
+//! restore a tombstone the batch is erasing. A tombstone a batch cut short
+//! keeps its prompt row, without its oldest version rows, until the next
+//! batch; a sync that finds one erases it and inserts the entry fresh
+//! ([`crate::sync`]).
 //!
-//! **EVERY REPLICA SWEEPS**, with no lease (ADR-1722 BGQ10). A peer that
-//! reaches a prompt this batch holds waits for it and finds it gone once this
-//! batch commits. No `SKIP LOCKED`: a batch that skipped a held row could be
-//! short while expired rows are left.
+//! **EVERY REPLICA SWEEPS**, with no lease (ADR-1722 BGQ10). A peer's batch
+//! waits for the sentinel and finds the rows gone once this batch commits. No
+//! `SKIP LOCKED`: a batch that skipped a held row could be short while expired
+//! rows are left.
 
 use std::future::Future;
 use std::time::Duration;
@@ -54,6 +68,10 @@ pub const BATCH_SIZE: u32 = 1000; // ADR-0569-EXCEPTION(CB): background B1's con
 pub const BATCH_CAP: u32 = 100; // ADR-0569-EXCEPTION(CB): background B1's contract constant, as block-db B8's.
 /// The wait between the end of one pass and the start of the next.
 pub const INTERVAL: Duration = Duration::from_secs(3600); // ADR-0569-EXCEPTION(CB): background B1's contract constant, as block-db B8's.
+
+/// The sync sentinel, locked: the batch's first statement, as the sync's.
+pub const SENTINEL_STATEMENT: &str =
+    "SELECT id FROM agent_prompt_sync_lock WHERE id = 1 FOR UPDATE";
 
 /// The oldest expired prompt, locked. `FORCE INDEX`, as block-db's sweep, so
 /// the optimizer cannot fall back to a table scan that locks every row it
@@ -82,12 +100,16 @@ pub fn tombstone_spec(retention_days: u32) -> Result<SweepSpec, SpecError> {
     )
 }
 
-/// Erase up to `limit` units, children first, prompt by prompt.
+/// Erase up to `limit` units, children first, prompt by prompt, behind the
+/// sync sentinel.
 async fn erase(
     conn: &mut MySqlConnection,
     cutoff: &Cutoff,
     limit: u32,
 ) -> Result<u64, sqlx::Error> {
+    sqlx::query(SENTINEL_STATEMENT)
+        .fetch_optional(&mut *conn)
+        .await?;
     let limit = u64::from(limit);
     let mut done = 0;
     while done < limit {

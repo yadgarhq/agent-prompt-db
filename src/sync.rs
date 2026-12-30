@@ -19,7 +19,9 @@
 //! 6. **The writes**: removals first (a removal can free a name a restore or
 //!    an insert needs), then updates and restores, then inserts; then the
 //!    commit. Every declared entry lands in exactly one of `inserted`,
-//!    `updated`, `restored` and `unchanged`.
+//!    `updated`, `restored` and `unchanged`. A tombstone the sweep cut short
+//!    (its version row 1 gone) is not restored: its remnant is erased and the
+//!    entry counts as `inserted` (yaadgaar #1427).
 //!
 //! # Isolation and 1213
 //!
@@ -30,7 +32,9 @@
 //! sentinel lock, at most 3 times, then answers `UNAVAILABLE`; a 1205 answers
 //! `UNAVAILABLE` at once (ADR-1616, [`crate::status`]). A live write never
 //! takes the sentinel and locks one row, so it cannot form a cycle with a
-//! sync.
+//! sync. A tombstone sweep batch takes the sentinel first too
+//! ([`crate::sweep`]), so it waits for a sync rather than crossing its row
+//! order.
 //!
 //! # No D9 key, no `expect_version`
 //!
@@ -153,6 +157,10 @@ async fn once(held: &mut Held, set: &Set) -> Result<SyncAgentPromptsResponse, Fa
     for entry in &set.entries {
         match stored.get(&entry.seed_key) {
             None => fresh.push(entry),
+            Some(row) if row.deleted && half_erased(&mut tx, row).await? => {
+                erase_remnant(&mut tx, row).await?;
+                fresh.push(entry);
+            }
             Some(row) if row.deleted => {
                 overwrite(&mut tx, entry, row).await?;
                 answer.restored += 1;
@@ -224,6 +232,36 @@ fn guard(set: &Set, removing: usize, live: usize) -> Result<(), Status> {
 /// spelled by the seed key, so only these three can.
 fn differs(entry: &Entry, row: &Stored) -> bool {
     entry.purpose != row.purpose || entry.content != row.content || entry.composes != row.composes
+}
+
+/// A tombstone the sweep began to erase: its version row 1 is gone. Every
+/// create and every sync insert writes version row 1, and only the sweep
+/// deletes version rows, oldest first, so a deleted row without it is one a
+/// batch cut short (yaadgaar #1427, C2). Read after the row's lock, which every
+/// writer of a version row takes first, so no batch is changing it now.
+async fn half_erased(tx: &mut Transaction<'_, MySql>, row: &Stored) -> Result<bool, Fail> {
+    let first =
+        sqlx::query("SELECT 1 FROM agent_prompt_version WHERE prompt_id = ? AND version = 1")
+            .bind(&row.id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(first.is_none())
+}
+
+/// Finish the sweep's erase of a half-erased tombstone: its version rows,
+/// then the row. The entry is then inserted fresh at version 1, as it would be
+/// had the sweep finished first (AO7), rather than restored on a history whose
+/// start is gone.
+async fn erase_remnant(tx: &mut Transaction<'_, MySql>, row: &Stored) -> Result<(), Fail> {
+    sqlx::query("DELETE FROM agent_prompt_version WHERE prompt_id = ?")
+        .bind(&row.id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM agent_prompt WHERE id = ?")
+        .bind(&row.id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Soft delete, `version + 1`, no version row (as the module's own Delete).
