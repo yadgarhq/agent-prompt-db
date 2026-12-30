@@ -85,7 +85,7 @@ impl AgentPromptDb {
         req: SyncAgentPromptsRequest,
         deadline: Deadline,
     ) -> Result<SyncAgentPromptsResponse, Status> {
-        caller::admit(caller)?;
+        caller::admit(caller, req.scope.as_ref())?;
         let origin = declared::origin_of(req.origin)?;
         let mut entries = declared::validate(origin, &req.prompts)?;
         entries.sort_by(|a, b| a.seed_key.cmp(&b.seed_key));
