@@ -23,7 +23,7 @@ pub const COLUMNS: &str = "a.id, a.version, a.project_id, a.owner_user_id, a.tea
 /// The columns of a summary, for the alias `a`: no content (D48). The caller
 /// adds `shadowed`.
 pub const SUMMARY_COLUMNS: &str = "a.id, a.version, a.level, a.kind, a.name, a.purpose, \
-     a.content_bytes, CAST(UNIX_TIMESTAMP(a.updated_at) AS SIGNED) AS updated_s";
+     a.content_bytes, CAST(UNIX_TIMESTAMP(a.updated_at) AS SIGNED) AS updated_s, a.origin";
 
 fn seconds(row: &MySqlRow, column: &str) -> Result<prost_types::Timestamp, Status> {
     Ok(prost_types::Timestamp {
@@ -97,5 +97,6 @@ pub fn row_to_summary(row: &MySqlRow) -> Result<AgentPromptSummary, Status> {
         content_bytes: row.try_get("content_bytes").map_err(internal)?,
         updated_at: Some(seconds(row, "updated_s")?),
         shadowed: row.try_get::<i64, _>("shadowed").map_err(internal)? != 0,
+        origin: small(row, "origin")?,
     })
 }

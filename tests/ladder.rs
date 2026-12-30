@@ -265,3 +265,50 @@ async fn shadowed_by_names_the_highest_of_two_governed_levels() {
     let got = w.get(u1(), &user).await.expect("get");
     assert_eq!(got.shadowed_by, Level::System as i32);
 }
+
+/// A listing for `u1` carries the `origin` of every row (#1416). STARTER and
+/// SYSTEM both sit at `LEVEL_SYSTEM`, so only `origin` tells them apart.
+#[tokio::test]
+async fn a_listing_carries_the_origin_of_every_row() {
+    let w = World::fresh("agent_prompt_db_ladder_summary_origin").await;
+    let user = mine(&w, "o-user").await;
+    // One sync per origin: a second GOVERNED sync would remove the first's rows.
+    for (origin, keys) in [
+        (SYSTEM_ORIGIN, vec!["system/pattern/o-sys"]),
+        (STARTER, vec!["starter/pattern/o-starter"]),
+        (
+            GOVERNED,
+            vec![
+                "governed/org/pattern/o-org",
+                "governed/team:backend/pattern/o-team",
+            ],
+        ),
+    ] {
+        let prompts = keys.into_iter().map(|k| p(k, "x")).collect();
+        w.sync(sync_req(origin, prompts, true)).await.expect("seed");
+    }
+
+    let listed = w.list(list_all(u1())).await.expect("list").prompts;
+    let origin_of = |id: String| {
+        listed
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("{id} is listed"))
+            .origin
+    };
+    let sys = seeded_id("system/pattern/o-sys");
+    let starter = seeded_id("starter/pattern/o-starter");
+    let level_of = |id: &str| listed.iter().find(|s| s.id == id).expect("listed").level;
+    assert_eq!(level_of(&sys), level_of(&starter), "same level, by design");
+    assert_eq!(origin_of(sys), Origin::System as i32);
+    assert_eq!(origin_of(starter), Origin::Starter as i32);
+    assert_eq!(
+        origin_of(seeded_id("governed/org/pattern/o-org")),
+        Origin::Governed as i32
+    );
+    assert_eq!(
+        origin_of(seeded_id("governed/team:backend/pattern/o-team")),
+        Origin::Governed as i32
+    );
+    assert_eq!(origin_of(user), Origin::User as i32);
+}
