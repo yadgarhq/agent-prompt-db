@@ -7,10 +7,15 @@
 //! One function each rather than one list of literals: a migration is an
 //! independent, immutable unit, and a name puts its reasoning next to its SQL.
 //!
-//! EACH MIGRATION IS ONE `CREATE TABLE`, a plain string literal: the argocd E4
-//! pin audit admits it without a human only as class A (ADR-1099), and a second
-//! statement, a `format!` or a table option other than ENGINE, CHARSET, COLLATE
-//! and COMMENT is red there.
+//! EACH MIGRATION IS ONE STATEMENT, a plain string literal: the argocd E4 pin
+//! audit reads one statement per migration (ADR-1099), and a second statement,
+//! a `format!` or a table option other than ENGINE, CHARSET, COLLATE and
+//! COMMENT is red there. Migrations 1-3 and 6 are class A (`CREATE TABLE`) and
+//! 4 is class C (`ADD COLUMN`, nullable or with a literal default). 5 (an
+//! `ALTER` that adds `CHECK`s and unique keys) is in no class and 7 (the
+//! sentinel `INSERT`) is class D only once the allowlist names it, so E4 holds
+//! the SD-AP2 pin for a human. One statement each also means a failed step
+//! re-runs alone: DDL is not transactional on this engine.
 //!
 //! EVERY TABLE IS `utf8mb4_nopad_bin` (#1107). Ids, keys, names and claim keys
 //! compare byte for byte, with no case or accent folding and no trailing-space
@@ -28,6 +33,10 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         create_agent_prompt(),
         create_agent_prompt_version(),
         agent_prompt_write_claim(),
+        agent_prompt_origin_columns(),
+        agent_prompt_origin_constraints(),
+        create_agent_prompt_sync_lock(),
+        seed_agent_prompt_sync_lock(),
     ])
 }
 
@@ -139,5 +148,95 @@ fn agent_prompt_write_claim() -> Migration {
                   PRIMARY KEY (project_id, user_id, idem_key)
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
             .into(),
+    }
+}
+
+/// Seeds SD-AP2: where a row came from (ADR-1618) and its stable name in that
+/// origin (`plans/the-seeds-module.md`, The lock 2 and Identity).
+///
+/// - `origin` is `common.v1.Origin`: USER 1, STARTER 2, GOVERNED 3, SYSTEM 4.
+///   Every existing row is a runtime row, so the literal default 1 is true of
+///   each one, and "origin <> 1" means "seeded".
+/// - `seed_key` is NULL on a USER row. It is `utf8mb4_bin`, the collation the
+///   plan states, not the table's `utf8mb4_nopad_bin`: the sync accepts ASCII
+///   keys with no space only, so pad and no-pad compare them alike.
+///
+/// Class C for E4: two `ADD COLUMN`s, one with a literal default, one
+/// nullable.
+fn agent_prompt_origin_columns() -> Migration {
+    Migration {
+        version: 4,
+        name: "agent_prompt_origin_columns".into(),
+        sql: "ALTER TABLE agent_prompt
+                  ADD COLUMN origin   TINYINT NOT NULL DEFAULT 1,
+                  ADD COLUMN seed_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL"
+            .into(),
+    }
+}
+
+/// Seeds SD-AP2: what the engine holds every writer to.
+///
+/// LEVEL NUMBERS ARE `common.v1.Level` (SYSTEM 1, ORG 2, TEAM 3, USER 4;
+/// #1041 AO5 (c)). The seeds plan writes these `CHECK`s in the older order
+/// (USER 1, SYSTEM 4); docs #1229 tracks that text. Translated:
+///
+/// - `ck_agent_prompt_origin`: `origin` is 1 to 4.
+/// - `ck_agent_prompt_seed_key`: `seed_key` is NULL exactly on a USER row.
+/// - `ck_agent_prompt_origin_level`: a USER row exactly at level USER.
+/// - `ck_agent_prompt_governed_level`: GOVERNED only at ORG or TEAM.
+/// - `ck_agent_prompt_installation_level`: STARTER and SYSTEM only at level
+///   SYSTEM.
+/// - `uq_agent_prompt_seed_key`: one row per seed key, live or deleted, so a
+///   re-sync addresses the same row.
+/// - `uq_agent_prompt_live` gains `origin`, so a SYSTEM row and a STARTER row
+///   of one kind and name (both level 1, empty owner key) both stand. Dropped
+///   and re-added in this one statement, so no moment has no unique key.
+///
+/// Every existing row is a USER row (`origin` 1, level 4, NULL key), so each
+/// `CHECK` holds on the rows the engine validates as it adds it.
+fn agent_prompt_origin_constraints() -> Migration {
+    Migration {
+        version: 5,
+        name: "agent_prompt_origin_constraints".into(),
+        sql: "ALTER TABLE agent_prompt
+                  ADD CONSTRAINT ck_agent_prompt_origin CHECK (origin BETWEEN 1 AND 4),
+                  ADD CONSTRAINT ck_agent_prompt_seed_key CHECK ((origin = 1) = (seed_key IS NULL)),
+                  ADD CONSTRAINT ck_agent_prompt_origin_level CHECK ((origin = 1) = (level = 4)),
+                  ADD CONSTRAINT ck_agent_prompt_governed_level CHECK (origin <> 3 OR level IN (2, 3)),
+                  ADD CONSTRAINT ck_agent_prompt_installation_level
+                      CHECK (origin NOT IN (2, 4) OR level = 1),
+                  ADD UNIQUE KEY uq_agent_prompt_seed_key (seed_key),
+                  DROP INDEX uq_agent_prompt_live,
+                  ADD UNIQUE KEY uq_agent_prompt_live (kind, level, origin, owner_key, live_name)"
+            .into(),
+    }
+}
+
+/// Seeds SD-AP2: the sync sentinel (the plan, The sync verb 2).
+/// `SyncAgentPrompts` takes `id = 1` `FOR UPDATE` as its first statement, so
+/// two syncs serialise even on an empty store, where a range lock over no row
+/// would order nothing. The `CHECK` pins the one row: a sync locking row 1
+/// would not exclude a writer that locked row 2. Class A for E4.
+fn create_agent_prompt_sync_lock() -> Migration {
+    Migration {
+        version: 6,
+        name: "create_agent_prompt_sync_lock".into(),
+        sql: "CREATE TABLE agent_prompt_sync_lock (
+                  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+                  CONSTRAINT ck_agent_prompt_sync_lock_one CHECK (id = 1)
+              ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
+            .into(),
+    }
+}
+
+/// Seeds SD-AP2: the sentinel's one row. `INSERT IGNORE`, so a re-run after a
+/// failure between this statement and the ledger write is a no-op. Class D
+/// for E4 once `migration_seed_allowlist.json` names
+/// `(agent-prompt-db, agent_prompt_sync_lock, [id])`; until then E4 holds it.
+fn seed_agent_prompt_sync_lock() -> Migration {
+    Migration {
+        version: 7,
+        name: "seed_agent_prompt_sync_lock".into(),
+        sql: "INSERT IGNORE INTO agent_prompt_sync_lock (id) VALUES (1)".into(),
     }
 }

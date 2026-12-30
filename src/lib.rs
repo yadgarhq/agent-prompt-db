@@ -7,12 +7,15 @@
 //!
 //! Stage AP2 of `plans/the-agent-prompt-module.md` built boot, TLS and the
 //! schema. AP3 serves create, get, resolve and list. AP4 serves update,
-//! delete, the two history reads and `LookupWrite`.
+//! delete, the two history reads and `LookupWrite`. Seeds SD-AP2
+//! (`plans/the-seeds-module.md`) adds `origin`, `seed_key`, the sync sentinel,
+//! `SyncAgentPrompts` and the ADR-1618 ladder over seeded rows.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod bounds;
+pub mod caller;
 pub mod history;
 pub mod lookup;
 pub mod reach;
@@ -24,6 +27,7 @@ pub mod schema;
 pub mod service;
 pub mod setting;
 pub mod status;
+pub mod sync;
 pub mod txn;
 pub mod write;
 

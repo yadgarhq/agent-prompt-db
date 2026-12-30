@@ -2,20 +2,23 @@
 //!
 //! STAGE AP3 (`plans/the-agent-prompt-module.md`) serves create, get, resolve
 //! and list. AP4 serves update, delete, the two history reads and
-//! `LookupWrite`, so every declared RPC is served. Every handler starts a
-//! `Call` (D67).
+//! `LookupWrite`. Seeds SD-AP2 serves `SyncAgentPrompts`, the one RPC the
+//! v13.2.0 contract added, so every declared RPC is served. Every handler
+//! starts a `Call` (D67).
 //!
 //! Every served handler reads the caller's deadline (`Deadline::of`) BEFORE it
 //! consumes the request: the deadline bounds the pool acquire (ADR-1019).
 //!
-//! NO CALLER GATE, IN ANY AP STAGE (#802, AP2 review 2026-12-27).
-//! `networkPolicy.clients` (`[agent-prompt]`) is this store's only admission
-//! rule; the seeder's certificate-plus-principal check sits at the logic tier
-//! (seeds SD-AP3).
+//! ONE CALLER GATE, ON `SyncAgentPrompts` ONLY (seeds SD-AP2,
+//! [`crate::caller`]): it admits `agent-prompt`'s leaf and nothing else. Every
+//! other RPC keeps `networkPolicy.clients` (`[agent-prompt]`) as its only
+//! admission rule (#802); the seeder's certificate-plus-principal check sits
+//! at the logic tier (seeds SD-AP3).
 
 use sqlx::MySqlPool;
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::estimator::Class;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
@@ -251,6 +254,30 @@ impl AgentPromptDbService for AgentPromptDb {
         call.run(
             async move { self.lookup(req, deadline).await },
             one,
+            status_name,
+        )
+        .await
+        .map(Response::new)
+    }
+
+    async fn sync_agent_prompts(
+        &self,
+        request: Request<SyncAgentPromptsRequest>,
+    ) -> Result<Response<SyncAgentPromptsResponse>, Status> {
+        // READ BEFORE THE REQUEST IS CONSUMED: the peer chain lives on the
+        // request's extensions, and `into_inner` drops them.
+        let caller = caller_common_name(&request);
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        let call = Call::start(
+            SERVICE,
+            "SyncAgentPrompts",
+            Kind::Write,
+            tel_scope(&req.scope),
+        );
+        call.run(
+            async move { self.sync_as(caller.as_deref(), req, deadline).await },
+            |r| envelope(r, r.declared),
             status_name,
         )
         .await

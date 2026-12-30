@@ -113,8 +113,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # dependency until AP3's first real handler; `tests/chart_request_deadline.rs`
 # still reads `min_request_timeout()` from it.
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
-# A prompt's id is `yadgar:agent-prompt:<uuidv7>` (D42).
-uuid = { version = "1", features = ["v7"] }
+# A prompt's id is `yadgar:agent-prompt:<uuidv7>` (D42); a seeded row's is
+# `yadgar:agent-prompt:<uuidv5(NS_AGENT_PROMPT, seed_key)>` (seeds plan, Identity).
+uuid = { version = "1", features = ["v5", "v7"] }
 # `content_sha256`, computed here on every write (the plan, "Fields"). Already
 # in the lock file through yadgar-store and yadgar-lifecycle.
 sha2 = "0.11"

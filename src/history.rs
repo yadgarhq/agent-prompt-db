@@ -33,7 +33,7 @@ const VERSION_COLUMNS: &str = "a.id, v.version, a.project_id, a.owner_user_id, a
      CAST(UNIX_TIMESTAMP(a.created_at) AS SIGNED) AS created_s, \
      CAST(UNIX_TIMESTAMP(v.created_at) AS SIGNED) AS updated_s, \
      a.level, a.kind, a.name, v.purpose, v.content, v.content_bytes, v.content_sha256, \
-     CAST(v.composes AS CHAR) AS composes";
+     CAST(v.composes AS CHAR) AS composes, a.origin";
 
 fn missing() -> Status {
     Status::not_found(HISTORY_NOT_FOUND)

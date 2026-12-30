@@ -140,6 +140,12 @@ mod prompts;
 #[allow(unused_imports)]
 pub use prompts::*;
 
+// The SD-AP2 fixtures: declared prompts, the sync as `agent-prompt`'s leaf,
+// and the stored rows the sync criteria read.
+mod sync;
+#[allow(unused_imports)]
+pub use sync::*;
+
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
 pub fn lock() -> yadgar_store::migrate::LockOptions {
