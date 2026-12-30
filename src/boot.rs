@@ -440,10 +440,30 @@ pub enum BootError {
         #[source]
         source: std::num::ParseIntError,
     },
+
+    /// The tombstone window is a whole number outside its bounds (stage AP8,
+    /// ADR-1721). It names the variable AND the chart key (ADR-0569).
+    #[error(
+        "{key} is {value}, outside {min}..={max}. Set the chart value {chart_key} to a \
+         whole number of days in that range."
+    )]
+    OutOfRange {
+        key: &'static str,
+        chart_key: &'static str,
+        value: u32,
+        min: u32,
+        max: u32,
+    },
 }
 
 mod lock;
 pub use lock::{migration_lock, MIGRATION_LOCK_TIMEOUT_CHART_KEY, MIGRATION_LOCK_TIMEOUT_KEY};
+
+mod retention;
+pub use retention::{
+    tombstone_retention_days, TOMBSTONE_DAYS_CHART_KEY, TOMBSTONE_DAYS_KEY, TOMBSTONE_DAYS_MAX,
+    TOMBSTONE_DAYS_MIN,
+};
 
 #[cfg(test)]
 mod tests;

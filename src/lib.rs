@@ -9,7 +9,9 @@
 //! schema. AP3 serves create, get, resolve and list. AP4 serves update,
 //! delete, the two history reads and `LookupWrite`. Seeds SD-AP2
 //! (`plans/the-seeds-module.md`) adds `origin`, `seed_key`, the sync sentinel,
-//! `SyncAgentPrompts` and the ADR-1618 ladder over seeded rows.
+//! `SyncAgentPrompts` and the ADR-1618 ladder over seeded rows. AP8 erases
+//! tombstones after `retention.tombstoneDays` through the shared `yadgar-sweep`
+//! crate.
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +29,7 @@ pub mod schema;
 pub mod service;
 pub mod setting;
 pub mod status;
+pub mod sweep;
 pub mod sync;
 pub mod txn;
 pub mod write;

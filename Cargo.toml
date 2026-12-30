@@ -121,6 +121,14 @@ uuid = { version = "1", features = ["v5", "v7"] }
 sha2 = "0.11"
 # `composes` is a JSON column. Already in the lock file through sqlx's `json`.
 serde_json = "1"
+# THE TOMBSTONE SWEEP (stage AP8, ADR-1719, ADR-1721 BGQ8). The shared crate
+# owns the loop, the READ COMMITTED batch, the 1213/1205 policy, the metrics
+# and the shutdown; `src/sweep.rs` supplies only the children-first batch and
+# the spec. v0.1.4 is the tag task-db, project-db, audit-db and block-db pin;
+# it records on `metrics` 0.25, the facade `yadgar-telemetry` exports. The
+# crate's own `Cargo.toml` still says 0.1.0 at this tag, so `cargo tree`
+# prints `yadgar-sweep v0.1.0`; the tag is what pins it.
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4" }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -137,6 +145,12 @@ tonic = { version = "0.14", default-features = false, features = ["channel"] }
 # watching. Same crate and same features yadgar-dial uses for the client half of
 # this seam.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+# The sweep's test hooks (run after each committed batch), for the
+# integration tests only. Never in the shipped tree.
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4", features = ["test-support"] }
+# A captured subscriber with `log` bridged, for the race suite's "no replica
+# logs an error" (`tests/sweep_tombstone_race.rs`).
+tracing-log = "0.2"
 
 [lints.rust]
 unsafe_code = "forbid"

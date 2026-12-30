@@ -92,6 +92,9 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
+    # Stage AP8 (ADR-1721): the tombstone window is in the R-b class. The
+    # binary refuses to boot without it, and the estate sets it.
+    ("retention", "tombstoneDays"),
 }
 
 # THE TWO MESSAGE SHAPES MEASURED: 3.20.2 and 4.3.0 (this builder's own pair,
@@ -828,6 +831,9 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "server.limits.keepaliveTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
     "server.limits.maxHeaderListBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
     "server.limits.maxConnectionAgeSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+    # Stage AP8: the tombstone window, bounded as the binary bounds it
+    # (`src/boot/retention.rs`, pinned by `tests/chart_retention.rs`).
+    "retention.tombstoneDays": {"type": "integer", "minimum": 1, "maximum": 3650},
 }
 
 # The `server` block has ONE shape in all three -db charts (ADR-1006, yaadgaar
@@ -853,6 +859,8 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
         ],
     },
     "server": {"type": "object", "required": ["limits"]},
+    # Stage AP8: the tombstone window required, no default (ADR-1721).
+    "retention": {"type": "object", "required": ["tombstoneDays"]},
     "server.limits": {
         "type": "object",
         "required": [

@@ -2697,11 +2697,13 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "uuid",
  "yadgar-dial",
  "yadgar-lifecycle",
  "yadgar-store",
+ "yadgar-sweep",
  "yadgar-telemetry",
 ]
 
@@ -2747,6 +2749,19 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "yadgar-sweep"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.4#1ed0683403cf5ed41e9e2f40b068924df1840e39"
+dependencies = [
+ "metrics",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "yadgar-store",
 ]
 
 [[package]]

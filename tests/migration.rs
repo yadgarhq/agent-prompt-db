@@ -107,9 +107,9 @@ fn cols(names: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_7_with_the_four_tables() {
+async fn an_empty_database_boots_to_migration_8_with_the_four_tables() {
     let w = World::fresh("agent_prompt_db_migration_boot").await;
-    assert_eq!(w.applied, 7, "migrations 1-7 apply, and no other");
+    assert_eq!(w.applied, 8, "migrations 1-8 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'agent\\_prompt%' \
@@ -221,6 +221,11 @@ async fn the_indexes_serve_uniqueness_resolution_and_listing() {
     assert!(
         prompt.contains(&(cols(&["level", "name", "id"]), false)),
         "the listing index (level, name, id), #1041 AO5 (c): {prompt:?}"
+    );
+    assert_eq!(
+        index_columns(&w.pool, "agent_prompt", "ix_agent_prompt_deleted").await,
+        (cols(&["deleted_at"]), false),
+        "the tombstone sweep's index on deleted_at, AP8: {prompt:?}"
     );
 
     let (pk, unique) = index_columns(&w.pool, "agent_prompt_version", "PRIMARY").await;
