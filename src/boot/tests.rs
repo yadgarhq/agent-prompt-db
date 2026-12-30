@@ -632,3 +632,32 @@ fn a_handler_that_cannot_be_installed_names_both_signals_and_the_response() {
         );
     }
 }
+
+/// `retention.tombstoneDays` (stage AP8, ADR-1721): unset, empty, not a
+/// number, negative, 0 and 3651 refuse naming the variable and the chart key;
+/// 1, 30 and 3650 are read as stated.
+#[test]
+fn the_tombstone_window_refuses_every_bad_value_by_name() {
+    for bad in [
+        None,
+        Some(""),
+        Some("x"),
+        Some("-3"),
+        Some("0"),
+        Some("3651"),
+    ] {
+        let pairs: Vec<(&str, &str)> = bad
+            .map(|v| vec![("RETENTION_TOMBSTONE_DAYS", v)])
+            .unwrap_or_default();
+        let err = tombstone_retention_days(env_of(&pairs))
+            .expect_err("a bad tombstone window must refuse")
+            .to_string();
+        assert!(err.contains("RETENTION_TOMBSTONE_DAYS"), "{bad:?}: {err}");
+        assert!(err.contains("retention.tombstoneDays"), "{bad:?}: {err}");
+    }
+    for days in ["1", "30", "3650"] {
+        let got = tombstone_retention_days(env_of(&[("RETENTION_TOMBSTONE_DAYS", days)]))
+            .expect("in range");
+        assert_eq!(got, days.parse::<u32>().unwrap());
+    }
+}

@@ -158,6 +158,7 @@ fn an_unset_listen_tls_enabled_names_the_variable_and_the_chart_key() {
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
     ]);
     assert!(
         stderr.contains("LISTEN_TLS_ENABLED"),
@@ -190,6 +191,7 @@ fn an_unset_listen_tls_client_auth_names_the_variable_and_the_chart_key() {
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
     ]);
     assert!(
@@ -264,6 +266,7 @@ fn an_unset_listen_max_concurrent_streams_names_the_variable_and_the_chart_key()
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
     ]);
@@ -279,4 +282,45 @@ fn an_unset_listen_max_concurrent_streams_names_the_variable_and_the_chart_key()
         !stderr.contains("Missing"),
         "the operator got the Debug variant, not the sentence: {stderr}"
     );
+}
+
+/// The tombstone window (stage AP8, ADR-1721) is read right after the
+/// migration lock's wait. Unset, empty, not a number, or outside 1..=3650
+/// refuses the boot naming the variable and the chart key, as a sentence.
+#[test]
+fn a_bad_tombstone_window_names_the_variable_and_the_chart_key() {
+    let base = [
+        ("DB_HOST", "engine.example.invalid"),
+        ("DB_PORT", "13306"),
+        ("DB_NAME", "agent_prompt_fixture"),
+        ("DB_USER", "agent_prompt_fixture_user"),
+        ("DB_MAX_CONNECTIONS", "4"),
+        ("REPLICAS", "3"),
+        ("DB_ENGINE_MAX_CONNECTIONS", "200"),
+        ("DB_ENGINE_OPERATOR_RESERVE", "5"),
+        ("DB_ACQUIRE_TIMEOUT_SECONDS", "11"),
+        ("DB_IDLE_TIMEOUT_SECONDS", "600"),
+        ("DB_MAX_LIFETIME_SECONDS", "1800"),
+        ("DB_SSL_MODE", "verify-identity"),
+        ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+    ];
+    for bad in [None, Some(""), Some("x"), Some("0"), Some("3651")] {
+        let mut env = base.to_vec();
+        if let Some(value) = bad {
+            env.push(("RETENTION_TOMBSTONE_DAYS", value));
+        }
+        let stderr = refusal(&env);
+        assert!(
+            stderr.contains("RETENTION_TOMBSTONE_DAYS"),
+            "{bad:?}: the refusal must name the variable: {stderr}"
+        );
+        assert!(
+            stderr.contains("retention.tombstoneDays"),
+            "{bad:?}: the refusal must name the chart key: {stderr}"
+        );
+        assert!(
+            !stderr.contains("OutOfRange") && !stderr.contains("Unparsable"),
+            "{bad:?}: the operator got the Debug variant: {stderr}"
+        );
+    }
 }

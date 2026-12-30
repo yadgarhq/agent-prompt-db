@@ -279,6 +279,11 @@ spec:
             # binary; values.yaml carries the bound and its arithmetic.
             - name: DB_MIGRATION_LOCK_TIMEOUT_SECONDS
               value: {{ .Values.database.migrationLockTimeoutSeconds | int64 | quote }}
+            # The tombstone sweep's window (stage AP8, ADR-1721). No key in
+            # values.yaml, so `required` names the key when it is absent; the
+            # schema bounds it.
+            - name: RETENTION_TOMBSTONE_DAYS
+              value: {{ required "retention.tombstoneDays is how many days agent-prompt-db keeps a deleted prompt before it erases it and its versions (1 to 3650). It has no default: set it (ADR-1721)" (dig "tombstoneDays" nil (.Values.retention | default dict)) | int64 | quote }}
             # THE NUMBER THE AUTOSCALER MAY REACH, not the number running now.
             # It is the multiplier in the headroom check above, so wiring
             # replicaCount while KEDA scales to autoscaling.maxReplicas would

@@ -146,6 +146,12 @@ mod sync;
 #[allow(unused_imports)]
 pub use sync::*;
 
+// The AP8 fixtures: tombstoned prompts with version rows of a stated age, a
+// pool on a frozen clock, and the counts the sweep suites read.
+mod sweep;
+#[allow(unused_imports)]
+pub use sweep::*;
+
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
 pub fn lock() -> yadgar_store::migrate::LockOptions {
@@ -319,6 +325,8 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
             "DB_MIGRATION_LOCK_TIMEOUT_SECONDS".to_string(),
             "60".to_string(),
         ),
+        // Stage AP8 (ADR-1721): the tombstone window has no default.
+        ("RETENTION_TOMBSTONE_DAYS".to_string(), "30".to_string()),
         ("LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("METRICS_LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("LISTEN_TLS_ENABLED".to_string(), "0".to_string()),

@@ -14,7 +14,7 @@
 
 use yadgar_agent_prompt_db::schema;
 
-const FROZEN: [(u64, &str, &str); 7] = [
+const FROZEN: [(u64, &str, &str); 8] = [
     (
         1,
         "create_agent_prompt",
@@ -50,6 +50,12 @@ const FROZEN: [(u64, &str, &str); 7] = [
         7,
         "seed_agent_prompt_sync_lock",
         "f9b4d1dabbda1fcc0a703673c0c43600f7bb8e872ae89d30f14d8a2140ef309f",
+    ),
+    // Stage AP8: the tombstone sweep's index.
+    (
+        8,
+        "agent_prompt_deleted_index",
+        "35aaa86ce8837808a60a9f28d464944a5febb73f25fd1204a9810a6b2defba13",
     ),
 ];
 

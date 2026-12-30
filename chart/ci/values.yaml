@@ -29,3 +29,10 @@
 tls:
   enabled: true
   clientAuth: "off"
+#
+# retention: stage AP8 (ADR-1721) gives the tombstone window no default; the
+# schema requires it and the estate sets it. 30 is the window the plan's tests
+# use, so every offline render here renders one. KEEP THIS BLOCK LAST:
+# `scripts/tests/test_retention.py` cuts it off to render without.
+retention:
+  tombstoneDays: 30

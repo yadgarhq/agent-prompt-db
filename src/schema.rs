@@ -14,7 +14,7 @@
 //! 4 is class C (`ADD COLUMN`, nullable or with a literal default). 5 (an
 //! `ALTER` that adds `CHECK`s and unique keys) is in no class and 7 (the
 //! sentinel `INSERT`) is class D only once the allowlist names it, so E4 holds
-//! the SD-AP2 pin for a human. One statement each also means a failed step
+//! the SD-AP2 pin for a human. 8 (a non-unique `CREATE INDEX`) is class B. One statement each also means a failed step
 //! re-runs alone: DDL is not transactional on this engine.
 //!
 //! EVERY TABLE IS `utf8mb4_nopad_bin` (#1107). Ids, keys, names and claim keys
@@ -37,6 +37,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         agent_prompt_origin_constraints(),
         create_agent_prompt_sync_lock(),
         seed_agent_prompt_sync_lock(),
+        agent_prompt_deleted_index(),
     ])
 }
 
@@ -238,5 +239,32 @@ fn seed_agent_prompt_sync_lock() -> Migration {
         version: 7,
         name: "seed_agent_prompt_sync_lock".into(),
         sql: "INSERT IGNORE INTO agent_prompt_sync_lock (id) VALUES (1)".into(),
+    }
+}
+
+/// The tombstone sweep's index (stage AP8, ADR-1719 BGQ5).
+///
+/// The sweep erases `agent_prompt` rows whose `deleted_at` is older than
+/// `retention.tombstoneDays`, oldest first, locking each through this index.
+/// No other index starts with `deleted_at`, so without this one every batch
+/// scans the table and locks every row it reads. A live row's `deleted_at` is
+/// NULL, which no `deleted_at < ?` range reaches. `agent_prompt_version` needs
+/// no index of its own: the sweep deletes its rows by the primary key's
+/// `prompt_id` prefix.
+///
+/// **`CREATE INDEX`, NOT `ALTER TABLE … ADD INDEX`**, as block-db's migration
+/// 4: E4 admits `ALTER TABLE` only for `ADD COLUMN`, and a non-unique
+/// `CREATE INDEX` is class B. MariaDB 11.8 builds a secondary InnoDB index in
+/// place and without a write lock by default.
+///
+/// **`IF NOT EXISTS`, BECAUSE DDL IS NOT TRANSACTIONAL:** if the index is built
+/// and the ledger row is not written, the next boot applies this again instead
+/// of failing on a duplicate index name.
+fn agent_prompt_deleted_index() -> Migration {
+    Migration {
+        version: 8,
+        name: "agent_prompt_deleted_index".into(),
+        sql: "CREATE INDEX IF NOT EXISTS ix_agent_prompt_deleted ON agent_prompt (deleted_at)"
+            .into(),
     }
 }
