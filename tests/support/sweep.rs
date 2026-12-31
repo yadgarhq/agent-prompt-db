@@ -166,3 +166,63 @@ impl World {
             .expect("frozen pool")
     }
 }
+
+/// Lock requests now waiting on a table of database `db`, read from
+/// `SHOW ENGINE INNODB STATUS`: how a race suite sees that one side is
+/// blocked on a lock the other holds. (`information_schema.INNODB_TRX` was
+/// measured missing a waiting transaction on MariaDB 11.8, so it is not used.)
+pub async fn lock_waits(pool: &MySqlPool, db: &str) -> i64 {
+    let row = sqlx::query("SHOW ENGINE INNODB STATUS")
+        .fetch_one(pool)
+        .await
+        .expect("innodb status");
+    let status: String = row.try_get("Status").expect("status text");
+    let table = format!("of table `{db}`.");
+    // The TRANSACTIONS section only: LATEST DETECTED DEADLOCK, above it,
+    // keeps the lines of a deadlock already broken.
+    let live = status.split("\nTRANSACTIONS\n").nth(1).unwrap_or("");
+    live.lines()
+        .filter(|l| l.contains(&table) && l.ends_with(" waiting"))
+        .count() as i64
+}
+
+/// Poll [`lock_waits`] until it reaches `n`, for at most 10 s. Answers
+/// whether it did.
+pub async fn await_lock_waits(pool: &MySqlPool, db: &str, n: i64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if lock_waits(pool, db).await >= n {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// Run `sql` (a locking read ending in `NOWAIT`, binding `id`) in its own
+/// transaction on a fresh connection, then roll back. `None` when the lock
+/// was granted, the MariaDB error number when it was refused.
+pub async fn probe_nowait(pool: &MySqlPool, sql: &'static str, id: &str) -> Option<u16> {
+    let mut tx = pool.begin().await.expect("begin the probe");
+    let got = sqlx::query(sql).bind(id).fetch_optional(&mut *tx).await;
+    let _ = tx.rollback().await;
+    match got {
+        Ok(_) => None,
+        Err(e) => Some(
+            e.as_database_error()
+                .and_then(|d| d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+                .map(|d| d.number())
+                .unwrap_or_else(|| panic!("the probe failed outside the engine: {e}")),
+        ),
+    }
+}
+
+/// `Innodb_deadlocks`, the engine's count of deadlocks it broke.
+pub async fn deadlocks(pool: &MySqlPool) -> u64 {
+    let row = sqlx::query("SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'")
+        .fetch_one(pool)
+        .await
+        .expect("Innodb_deadlocks");
+    let value: String = row.try_get(1).expect("value");
+    value.parse().expect("a count")
+}
