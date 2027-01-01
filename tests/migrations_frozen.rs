@@ -14,7 +14,7 @@
 
 use yadgar_agent_prompt_db::schema;
 
-const FROZEN: [(u64, &str, &str); 8] = [
+const FROZEN: [(u64, &str, &str); 9] = [
     (
         1,
         "create_agent_prompt",
@@ -56,6 +56,11 @@ const FROZEN: [(u64, &str, &str); 8] = [
         8,
         "agent_prompt_deleted_index",
         "35aaa86ce8837808a60a9f28d464944a5febb73f25fd1204a9810a6b2defba13",
+    ),
+    (
+        9,
+        "exact_seed_key",
+        "d7b101d41cda0fddd2793d7ea9f53a761393caf49d8a99911d02e5a309f7d75f",
     ),
 ];
 
