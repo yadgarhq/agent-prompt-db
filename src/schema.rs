@@ -14,8 +14,10 @@
 //! 4 is class C (`ADD COLUMN`, nullable or with a literal default). 5 (an
 //! `ALTER` that adds `CHECK`s and unique keys) is in no class and 7 (the
 //! sentinel `INSERT`) is class D only once the allowlist names it, so E4 holds
-//! the SD-AP2 pin for a human. 8 (a non-unique `CREATE INDEX`) is class B. One statement each also means a failed step
-//! re-runs alone: DDL is not transactional on this engine.
+//! the SD-AP2 pin for a human. 8 (a non-unique `CREATE INDEX`) is class B. 9
+//! (`ALTER TABLE ... MODIFY`) is in no class, so E4 holds its pin for a human.
+//! One statement each also means a failed step re-runs alone: DDL is not
+//! transactional on this engine.
 //!
 //! EVERY TABLE IS `utf8mb4_nopad_bin` (#1107). Ids, keys, names and claim keys
 //! compare byte for byte, with no case or accent folding and no trailing-space
@@ -38,6 +40,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         create_agent_prompt_sync_lock(),
         seed_agent_prompt_sync_lock(),
         agent_prompt_deleted_index(),
+        exact_seed_key(),
     ])
 }
 
@@ -161,6 +164,8 @@ fn agent_prompt_write_claim() -> Migration {
 /// - `seed_key` is NULL on a USER row. It is `utf8mb4_bin`, the collation the
 ///   plan states, not the table's `utf8mb4_nopad_bin`: the sync accepts ASCII
 ///   keys with no space only, so pad and no-pad compare them alike.
+///   (Migration 9 moves it to `utf8mb4_nopad_bin`: ADR-1808 allows
+///   `utf8mb4_bin` only where a CHECK forbids spaces.)
 ///
 /// Class C for E4: two `ADD COLUMN`s, one with a literal default, one
 /// nullable.
@@ -266,5 +271,42 @@ fn agent_prompt_deleted_index() -> Migration {
         name: "agent_prompt_deleted_index".into(),
         sql: "CREATE INDEX IF NOT EXISTS ix_agent_prompt_deleted ON agent_prompt (deleted_at)"
             .into(),
+    }
+}
+
+/// **`seed_key` COMPARES BYTE FOR BYTE** (ADR-1808, yaadgaar #1494; the same
+/// class as task-db's migration 12, project-db's migration 10, iam-db's
+/// migration 24 and block-db's migration 11).
+///
+/// Migration 4 put `seed_key` on `utf8mb4_bin`, which is PAD SPACE in
+/// MariaDB: `'system/pattern/x '` equals `'system/pattern/x'`, so
+/// `uq_agent_prompt_seed_key` held them as one key and `WHERE seed_key = ?`
+/// found the row under either spelling. ADR-1808 allows `utf8mb4_bin` only
+/// where a CHECK forbids spaces; the sync's grammar (`crate::sync`) is
+/// application code, so the column takes the table's `utf8mb4_nopad_bin` like
+/// every other key here. (The task's other option, a CHECK that forbids
+/// spaces, would keep a second collation for one column.) Type, nullability
+/// and default are kept.
+///
+/// **NO ROW CAN FAIL IT.** `agent_prompt` has no foreign key, and the new
+/// collation holds apart everything the old one held apart, so
+/// `uq_agent_prompt_seed_key` stays unique. No CHECK compares `seed_key`'s
+/// text: `ck_agent_prompt_seed_key` tests only whether it is NULL. MariaDB
+/// 11.8.9 makes the change without copying the table (`NOCOPY`: the unique
+/// index is rebuilt).
+///
+/// **SAFE TO RE-RUN, SO NO GUARD.** A MODIFY to the definition the column
+/// already has succeeds again.
+///
+/// `composes` stays `utf8mb4_bin`: it is declared `JSON`, a document written
+/// and read back whole, never compared in SQL.
+fn exact_seed_key() -> Migration {
+    Migration {
+        version: 9,
+        name: "exact_seed_key".into(),
+        sql:
+            "ALTER TABLE agent_prompt
+                  MODIFY seed_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NULL"
+                .into(),
     }
 }

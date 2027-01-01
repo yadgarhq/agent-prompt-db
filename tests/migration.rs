@@ -1,7 +1,9 @@
 //! The schema of stage AP2 (`plans/the-agent-prompt-module.md`, "Schema"):
 //! migrations 1-3 and what the engine enforces itself (D82: a contract binds
 //! where it is enforced). Seeds SD-AP2 appends migrations 4-7: `origin`,
-//! `seed_key`, their `CHECK`s and keys, and the sync sentinel.
+//! `seed_key`, their `CHECK`s and keys, and the sync sentinel. Migration 9
+//! (`seed_key` on `utf8mb4_nopad_bin`) has its own file,
+//! `tests/migration_9.rs`.
 //!
 //! Every insert here goes straight to the table. AP2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -107,9 +109,9 @@ fn cols(names: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_8_with_the_four_tables() {
+async fn an_empty_database_boots_to_migration_9_with_the_four_tables() {
     let w = World::fresh("agent_prompt_db_migration_boot").await;
-    assert_eq!(w.applied, 8, "migrations 1-8 apply, and no other");
+    assert_eq!(w.applied, 9, "migrations 1-9 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'agent\\_prompt%' \
@@ -505,7 +507,8 @@ fn refused_by(err: &sqlx::Error, constraint: &str) {
 }
 
 /// SD-AP2 criterion 16, the columns: `origin` is `tinyint` NOT NULL default 1;
-/// `seed_key` is a nullable `varchar(255)` collated `utf8mb4_bin`.
+/// `seed_key` is a nullable `varchar(255)` collated `utf8mb4_nopad_bin`
+/// (migration 9; migration 4 shipped it `utf8mb4_bin`).
 #[tokio::test]
 async fn origin_and_seed_key_have_the_planned_types() {
     let w = World::fresh("agent_prompt_db_migration_origin_columns").await;
@@ -525,7 +528,9 @@ async fn origin_and_seed_key_have_the_planned_types() {
     let seed_key = column(&w.pool, "agent_prompt", "seed_key").await;
     assert_eq!(seed_key.column_type, "varchar(255)", "{seed_key:?}");
     assert_eq!(seed_key.nullable, "YES", "{seed_key:?}");
-    assert_eq!(seed_key.collation.as_deref(), Some("utf8mb4_bin"));
+    // `utf8mb4_bin` as migration 4 shipped it; the table's
+    // `utf8mb4_nopad_bin` since migration 9 (ADR-1808, `tests/migration_9.rs`).
+    assert_eq!(seed_key.collation.as_deref(), Some("utf8mb4_nopad_bin"));
 }
 
 /// SD-AP2 criterion 16, the `CHECK`s, each isolated: every case breaks
